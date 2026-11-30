@@ -39,7 +39,9 @@ methods via the `shrinkage_method` argument:
 
 ## Prerequisites
 
-Note: it is crucial to enforce  `scikit-learn < 1.2` to match the original eigenMT environment, otherwise the shrinkage silently fails for all windows and returning to one effective test per window. See [ImmuneAxisa/eigenMT](https://github.com/ImmuneAxisa/eigenMT) for more details.
+**Note on dependencies**: This vignette uses the optional `nlshrink` package to validate the R implementation against Python. The core `bigQTL` package works with the `"basic"` shrinkage method (zero extra dependencies). `cvCovEst` is NOT required or recommended.
+
+It is crucial to enforce `scikit-learn < 1.2` to match the original eigenMT environment, otherwise the shrinkage silently fails for all windows and returns one effective test per window. See [ImmuneAxisa/eigenMT](https://github.com/ImmuneAxisa/eigenMT) for more details.
 
 ```{r conda-setup}
 library(reticulate)
@@ -71,8 +73,12 @@ library(nlshrink)
 
 The example data contains a minimal example to eQTL results dataset run with the MatrixeQTL R package.
 
-```{r download-example}
+```{r download-example, cache=FALSE}
 tmp_dir <- file.path(tempdir(), "eigenMT_validation")
+# Clean up any existing temp directory (important for cache consistency)
+if (dir.exists(tmp_dir)) {
+  unlink(tmp_dir, recursive = TRUE)
+}
 dir.create(tmp_dir, recursive = TRUE, showWarnings = FALSE)
 
 tgz_url  <- paste0(
@@ -103,7 +109,7 @@ message("Downloaded eigenMT.py")
 
 ## Read the Example Data
 
-```{r read-data}
+```{r read-data, cache=FALSE}
 geno_raw <- read.table(file.path(example_dir, "genotypes.txt"),
                        header = TRUE, sep = "\t",
                        check.names = FALSE, stringsAsFactors = FALSE)
@@ -124,7 +130,7 @@ message(sprintf("eQTL file columns: %s", paste(colnames(eqtl), collapse = ", "))
 
 ## Detect Chromosome
 
-```{r detect-chrom}
+```{r detect-chrom, cache=FALSE}
 CHROM <- as.character(unique(gen_pos[[2L]])[1L])
 message(sprintf("Using chromosome: %s", CHROM))
 ```
@@ -161,7 +167,7 @@ print(head(python_results))
 
 To match the data structure expected by `bigQTL`, we build a `bigSNP` object from the raw genotype matrix, ensuring that the SNPs are ordered by genomic position (to mirror Python's approach) and that missing values are imputed with the column mean before building the FBM (to mirror Python's imputation).
 
-```{r build-bigsnp}
+```{r build-bigsnp, cache=FALSE}
 sample_ids <- colnames(geno_raw)[-1L]
 N_SAMPLES  <- length(sample_ids)
 snp_ids    <- as.character(geno_raw[[1L]])
@@ -220,7 +226,7 @@ message(sprintf("bigSNP: %d samples x %d SNPs", N_SAMPLES, N_SNPS))
 
 ## Gene Coordinates
 
-```{r build-features}
+```{r build-features, cache=FALSE}
 genes_in_eqtl  <- unique(eqtl[[2L]])
 features_coord <- data.frame(
   feature_name = as.character(phe_pos[[1L]]),
@@ -242,10 +248,10 @@ if (nrow(features_coord) > N_GENES_SAMPLE) {
 message(sprintf("Genes to process: %d", nrow(features_coord)))
 ```
 
-## Shrinkage Diagnostic — Side-by-Side on One Window
+## Shrinkage Diagnostic — Validating the "basic" Method
 
 Inspect the shrinkage intensity of the current `bigQTL` `"basic"` approach
-vs the Python-faithful cvCovEst approach on a small test window.
+on a small test window, with historical context from the replaced OAS method.
 
 ```{r shrinkage-diagnostic}
 ## Take the first 50 SNPs as a test window
@@ -275,21 +281,27 @@ message(sprintf(
   p, m_eff_basic, count_eigenvalues(pmax(eigen(R_raw, symmetric = TRUE,
     only.values = TRUE)$values, 0), 0.99)
 ))
-
-## --- Method B: Python-faithful via cvCovEst::linearShrinkLWEst ---
-if (requireNamespace("cvCovEst", quietly = TRUE)) {
-  lw_cov  <- cvCovEst::linearShrinkLWEst(dat = win_geno)
-  d_inv   <- diag(1 / sqrt(diag(lw_cov)))
-  lw_cor  <- d_inv %*% lw_cov %*% d_inv
-  diag(lw_cor) <- 1
-  eigs_lw <- eigen(lw_cor, symmetric = TRUE, only.values = TRUE)$values
-  eigs_lw[eigs_lw < 0] <- 0
-  m_eff_lw_cv <- count_eigenvalues(eigs_lw, 0.99)
-  message(sprintf("cvCovEst LW M_eff (p=%d window): %d", p, m_eff_lw_cv))
-} else {
-  message("Install cvCovEst for the Python-faithful diagnostic: install.packages('cvCovEst')")
-}
 ```
+
+## Using nlshrink Method
+
+The `"nlshrink"` shrinkage method is available as an optional upgrade for maximum accuracy when validating against Python. It uses `nlshrink::linshrink_cov()`, which ports the shrinkage estimator from [ImmuneAxisa/eigenMT](https://github.com/ImmuneAxisa/eigenMT).
+
+To use `"nlshrink"`, pass `shrinkage_method = "nlshrink"` to `eigenMT_gene()` or `eigenMT_batch()`. For example:
+
+```r
+# Example: compute effective tests using nlshrink method
+m_eff_nlshrink <- eigenMT_gene(
+  bigsnp           = your_bigsnp,
+  snp_indices      = snp_idx,
+  ind.row          = sample_indices,
+  var_thresh       = 0.99,
+  window           = 200,
+  shrinkage_method = "nlshrink"   # Optional; "basic" is default
+)
+```
+
+In validation testing, `"nlshrink"` produces results that match Python exactly (0% difference), while the dependency-free `"basic"` method is very close (1–2% median difference). Both are well within acceptable tolerances for multiple-testing correction.
 
 
 ## Run All R Implementations

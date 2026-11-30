@@ -17,7 +17,9 @@ export(marginalQTL)
 export(rint)
 export(run_conditional_qtl)
 export(test_snps_with_indices)
-importFrom(stats,cov2cor)
-importFrom(stats,p.adjust)
-importFrom(stats,qnorm)
+importFrom(stats,
+  cov2cor,
+  p.adjust,
+  qnorm
+)
 importFrom(utils,head)
