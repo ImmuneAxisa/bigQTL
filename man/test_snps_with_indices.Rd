@@ -33,7 +33,9 @@ test_snps_with_indices(
 \item{ncores}{Number of cores for parallel computation (default 1)}
 }
 \value{
-Data frame with columns: snp, beta, se, t_stat, pvalue, fdr
+Data frame with columns: snp, beta, se, t_stat, pvalue, fdr.
+Statistics for SNPs already included in \code{snp_conditioning} are
+\code{NA}, because their effects are not identifiable.
 }
 \description{
 Test SNPs with given column indices using univariate linear regression

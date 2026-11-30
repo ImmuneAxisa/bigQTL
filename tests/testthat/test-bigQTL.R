@@ -88,6 +88,7 @@ test_that("bigQTL recovers the true causal SNP as lead of its own step", {
 
 test_that("bigQTL is invariant to sample-order permutation between design_base and bigsnp/bigpheno", {
   d0 <- load_dummy_qtl_data()
+  set.seed(42)
   permuted_order <- sample(d0$sample_ids)
 
   out_a <- run_bigqtl_on_dummy_data(sample_order = NULL)
@@ -98,16 +99,6 @@ test_that("bigQTL is invariant to sample-order permutation between design_base a
   cols <- c("step", "conditioning_snps", "snp", "beta", "se", "t_stat", "pvalue", "fdr", "pheno")
   df_a <- as.data.frame(out_a$result$stepwise)[, cols]
   df_b <- as.data.frame(out_b$result$stepwise)[, cols]
-
-  # A SNP being conditioned on is also re-tested as one of the cis-SNPs
-  # (run_stepwise() doesn't exclude it), which produces a rank-deficient
-  # design (the SNP is perfectly collinear with its own covariate column).
-  # bigstatsr correctly reports se/t_stat/pvalue as NaN there, but the
-  # coefficient itself is an arbitrary solution of a singular system --
-  # it's allowed to differ with floating-point row order and isn't part of
-  # the invariant this test checks, so drop those rows before comparing.
-  df_a <- df_a[!is.na(df_a$pvalue), ]
-  df_b <- df_b[!is.na(df_b$pvalue), ]
 
   ord_a <- order(df_a$pheno, df_a$step, df_a$snp)
   ord_b <- order(df_b$pheno, df_b$step, df_b$snp)
