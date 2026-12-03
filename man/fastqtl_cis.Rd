@@ -24,13 +24,18 @@ fastqtl_cis(
   n_pheno_pcs = 0L,
   n_geno_pcs = 0L,
   exclude_pheno_names = NULL,
-  return_nominal = mode == "nominal",
+  return_nominal = TRUE,
   batch_size = 128L,
   verbose = FALSE
 )
 }
 \arguments{
-\item{bigpheno, bigsnp}{Phenotype and genotype objects with FBMs and metadata.}
+\item{bigpheno, bigsnp}{Phenotype and genotype objects with FBMs and metadata.
+Supply finite phenotype values and genotype dosages. For an
+\code{FBM.code256} with standard hard-call coding, use
+\code{bigsnp$genotypes <- bigsnpr::snp_fastImputeSimple(bigsnp$genotypes, method = "mean2")}
+before scanning to fill missing genotypes with per-variant means rounded
+to two decimal places. For other encodings, supply pre-imputed dosages.}
 
 \item{pheno_coord}{Data frame with unique \code{pheno_name}, \code{chromosome},
 \code{start} and \code{end} columns on the same assembly and coordinate system
@@ -64,7 +69,8 @@ rounds after initial permutation discovery.}
 \item{q_threshold}{Each round advances phenotypes with Storey q-values at
 or below this threshold. Each round has its own discovery family.}
 
-\item{output_dir}{Optional directory for streamed Parquet output.}
+\item{output_dir}{Optional directory for streamed Parquet output. Each run
+writes to its \code{fastqtl} subdirectory, which must be empty or absent.}
 
 \item{fixed_permutations}{Optional integer matrix with one permutation of
 the aligned sample row indices in each column, for reference comparisons.
@@ -74,8 +80,8 @@ If \code{n_perm} is omitted, use the number of columns.}
 
 \item{exclude_pheno_names}{Phenotypes excluded from optional phenotype PCA.}
 
-\item{return_nominal}{Return per-variant rows. Defaults to TRUE in nominal
-mode. The lead summary is always returned.}
+\item{return_nominal}{Return per-variant rows. Defaults to TRUE for both
+modes. The lead summary is always returned.}
 
 \item{batch_size}{Maximum number of phenotypes in a native call.}
 
@@ -85,13 +91,19 @@ mode. The lead summary is always returned.}
 A list with \code{nominal}, \code{lead}, and \code{metadata}. The lead table
 includes one row per scanned phenotype and round, with scan and beta-fit
 status, cis and tested counts, nominal and adjusted p-values, and the
-cumulative conditioning variant IDs. Effects are per unit of the
+cumulative conditioning variant IDs. In permutation mode, \code{nominal}
+also includes \code{cor}, the residual Pearson correlation, \code{p_perm}, the
+pointwise empirical permutation p-value (EMP1), \code{p_emp2}, the empirical
+permutation p-value using the maximum absolute correlation across the cis
+variants (EMP2), and \code{p_beta}, the fitted FastQTL locus-wide beta CDF
+evaluated at the variant's effective-df p-value. \code{lead$p_empirical} and
+\code{lead$p_beta} summarize the locus-wide discovery test.
+With \code{output_dir}, per-variant batches are written to Parquet and returned
+as an Arrow dataset when there are rows. The lead summary is also written
+to \code{lead.parquet}. Effects are per unit of the
 dosage stored in the FBM. The map's \code{allele1} and \code{allele2} columns,
-where available, are retained as supplied. Missing genotype doses
-are mean-imputed per variant. Infinite doses invalidate that variant.
-Phenotypes with nonfinite values are
-marked as missing. Covariates are expanded and rank-reduced with an
-intercept. Conditional rounds regress the current phenotype on each
+where available, are retained as supplied. Covariates are expanded and
+rank-reduced with an intercept. Conditional rounds regress the current phenotype on each
 successive selected dosage, exclude selected variants, and rerun
 discovery on the preceding round's significant phenotypes.
 }

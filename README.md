@@ -150,6 +150,18 @@ zero and phenotype rank normalization defaults to `FALSE` across the public
 wrappers. To reproduce earlier preprocessing defaults, request
 `n_pheno_pcs = 5, n_geno_pcs = 5, do_rint = TRUE`.
 
+Supply finite phenotype values and genotype dosages. For a standard
+hard-call `FBM.code256`, fast-impute missing genotypes before the scan
+using per-variant means rounded to two decimal places.
+
+```r
+bigsnp$genotypes <- bigsnpr::snp_fastImputeSimple(
+  bigsnp$genotypes, method = "mean2", ncores = 4
+)
+```
+
+For other genotype encodings, supply pre-imputed dosages.
+
 ```r
 fit <- fastqtl_cis(
   bigpheno = bp, bigsnp = bigsnp, pheno_coord = pheno_coord,
@@ -158,6 +170,7 @@ fit <- fastqtl_cis(
   threads = 4, output_dir = "results/native"
 )
 fit$lead  # nominal, empirical and beta-adjusted p-values, Storey q-values
+fit$nominal  # per-variant results, including permutation p-values
 
 # Test exactly the caller's custom inclusive intervals.
 nominal <- fastqtl_cis(
@@ -180,12 +193,28 @@ Each conditional round corrects across the eligible phenotype family.
 Storey q-values use a smoothed pi0 estimate, falling back to pi0 = 1 when
 the estimate is invalid. The nominal table's `fdr` column is per-phenotype BH.
 
-Permutation mode returns lead rows by default. Set `return_nominal = TRUE`
-for all SNP rows. With `output_dir`, nominal rows stream to Parquet and
-`fit$nominal` is an Arrow dataset. Completed batches resume on a subsequent
-identical call. Input file paths, sizes, modification times, metadata, covariate
-basis and scan options must match the saved manifest. Keep input FBMs immutable
-during a scan. A file lock excludes concurrent writers.
+Both modes return SNP rows by default. Set `return_nominal = FALSE` for the
+lead summary alone. Permutation mode adds these columns to the SNP rows.
+
+- `cor` is the residual Pearson correlation.
+- `p_perm` is the pointwise empirical p-value (EMP1), using each SNP's own
+  permutation distribution and counting ties at half weight.
+- `p_emp2` is the maxT empirical p-value (EMP2), using each permutation's
+  maximum absolute correlation across the cis variants and counting ties in full.
+- `p_beta` evaluates the fitted FastQTL locus-wide beta CDF at the SNP's
+  effective-DF p-value.
+
+The lead table also includes the lead SNP's `p_perm` and `p_emp2`. Its
+`p_empirical` retains FastQTL's locus-wide empirical discovery p-value, and
+`p_beta` reports the beta-adjusted locus discovery test. EMP1 and EMP2 follow
+PLINK 1.9 qassoc mperm tie conventions (half-weight and full-weight ties,
+respectively), with numerical roundoff protection near perfect fits. The
+maxT correction family is the supplied cis locus for that phenotype. See the
+[pinned PLINK implementation](https://github.com/chrchang/plink-ng/blob/66bc5af039e03c6a2df93ab518a5f59049125fd9/1.9/plink_assoc.c#L9080-L9116). With `output_dir`, SNP rows stream to one Parquet file per nonempty batch
+and `fit$nominal` is an Arrow dataset when there are SNP rows. The final lead
+summary is written to `lead.parquet`. Both outputs go in the `fastqtl`
+subdirectory of `output_dir`, which must be empty or absent at the start of
+each scan.
 
 `block_bytes` bounds worker scratch. Results and the immutable covariate basis
 also consume memory. In-memory nominal results grow with the number of tested
@@ -208,8 +237,7 @@ The implementation follows FastQTL's effective-DF and beta-fit method using
 independently written code. It uses double precision and deterministic streams
 keyed by phenotype ID. Equal seeds in the original executable and this engine
 produce different permutation sequences. `fixed_permutations` supports paired
-numerical checks. Missing dosages are mean-imputed per variant, infinite dosages invalidate that variant, and nonfinite
-phenotypes receive an explicit status. Exact correlation ties select the
+numerical checks. Exact correlation ties select the
 nearest interval, then input order. See the [benchmark harness](benchmarks/README.md)
 for the pinned tensorQTL sample and reference comparisons.
 

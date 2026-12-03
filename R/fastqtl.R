@@ -1,6 +1,11 @@
 #' Map cis QTLs directly on file-backed matrices
 #'
 #' @param bigpheno,bigsnp Phenotype and genotype objects with FBMs and metadata.
+#'   Supply finite phenotype values and genotype dosages. For an
+#'   `FBM.code256` with standard hard-call coding, use
+#'   `bigsnp$genotypes <- bigsnpr::snp_fastImputeSimple(bigsnp$genotypes, method = "mean2")`
+#'   before scanning to fill missing genotypes with per-variant means rounded
+#'   to two decimal places. For other encodings, supply pre-imputed dosages.
 #' @param pheno_coord Data frame with unique `pheno_name`, `chromosome`,
 #'   `start` and `end` columns on the same assembly and coordinate system
 #'   as `bigsnp$map$physical.pos`.
@@ -21,27 +26,34 @@
 #'   rounds after initial permutation discovery.
 #' @param q_threshold Each round advances phenotypes with Storey q-values at
 #'   or below this threshold. Each round has its own discovery family.
-#' @param output_dir Optional directory for streamed Parquet output.
+#' @param output_dir Optional directory for streamed Parquet output. Each run
+#'   writes to its `fastqtl` subdirectory, which must be empty or absent.
 #' @param fixed_permutations Optional integer matrix with one permutation of
 #'   the aligned sample row indices in each column, for reference comparisons.
 #'   If `n_perm` is omitted, use the number of columns.
 #' @param n_pheno_pcs,n_geno_pcs Number of automatically computed PCs to add.
 #' @param exclude_pheno_names Phenotypes excluded from optional phenotype PCA.
-#' @param return_nominal Return per-variant rows. Defaults to TRUE in nominal
-#'   mode. The lead summary is always returned.
+#' @param return_nominal Return per-variant rows. Defaults to TRUE for both
+#'   modes. The lead summary is always returned.
 #' @param batch_size Maximum number of phenotypes in a native call.
 #' @param verbose Report progress.
 #'
 #' @return A list with `nominal`, `lead`, and `metadata`. The lead table
 #'   includes one row per scanned phenotype and round, with scan and beta-fit
 #'   status, cis and tested counts, nominal and adjusted p-values, and the
-#'   cumulative conditioning variant IDs. Effects are per unit of the
+#'   cumulative conditioning variant IDs. In permutation mode, `nominal`
+#'   also includes `cor`, the residual Pearson correlation, `p_perm`, the
+#'   pointwise empirical permutation p-value (EMP1), `p_emp2`, the empirical
+#'   permutation p-value using the maximum absolute correlation across the cis
+#'   variants (EMP2), and `p_beta`, the fitted FastQTL locus-wide beta CDF
+#'   evaluated at the variant's effective-df p-value. `lead$p_empirical` and
+#'   `lead$p_beta` summarize the locus-wide discovery test.
+#'   With `output_dir`, per-variant batches are written to Parquet and returned
+#'   as an Arrow dataset when there are rows. The lead summary is also written
+#'   to `lead.parquet`. Effects are per unit of the
 #'   dosage stored in the FBM. The map's `allele1` and `allele2` columns,
-#'   where available, are retained as supplied. Missing genotype doses
-#'   are mean-imputed per variant. Infinite doses invalidate that variant.
-#'   Phenotypes with nonfinite values are
-#'   marked as missing. Covariates are expanded and rank-reduced with an
-#'   intercept. Conditional rounds regress the current phenotype on each
+#'   where available, are retained as supplied. Covariates are expanded and
+#'   rank-reduced with an intercept. Conditional rounds regress the current phenotype on each
 #'   successive selected dosage, exclude selected variants, and rerun
 #'   discovery on the preceding round's significant phenotypes.
 #' @export
@@ -53,7 +65,7 @@ fastqtl_cis <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
                         q_threshold = 0.05, output_dir = NULL,
                         fixed_permutations = NULL, n_pheno_pcs = 0L,
                         n_geno_pcs = 0L, exclude_pheno_names = NULL,
-                        return_nominal = mode == "nominal",
+                        return_nominal = TRUE,
                         batch_size = 128L,
                         verbose = FALSE) {
   mode <- match.arg(mode, c("nominal", "permutation"))
@@ -166,18 +178,11 @@ fastqtl_cis <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
     return_nominal = return_nominal, batch_size = batch_size, block_bytes = block_bytes,
     package_version = as.character(utils::packageVersion("bigQTL"))
   )
-  nominal_template <- fastqtl_nominal(character(), character(), numeric(), numeric(),
-                                      numeric(), numeric(), numeric(), integer())
-  lead_template <- fastqtl_lead(character(), character(), integer(), integer())
-  output <- if (!is.null(output_dir)) {
-    input_identity <- list(genotype = fastqtl_fbm_identity(geno), phenotype = fastqtl_fbm_identity(pheno),
-                           genotype_rows = g_rows, phenotype_rows = p_rows,
-                           map = map, phenotype_coordinates = pheno_coord,
-                           phenotype_columns = p_cols, windows = windows, basis = basis,
-                           permutations = fixed_permutations)
-    fastqtl_output_open(output_dir, metadata, input_identity)
-  }
-  if (!is.null(output)) on.exit(fastqtl_output_close(output))
+  permutation <- mode == "permutation"
+  nominal_template <- fastqtl_nominal(character(), character(), NULL, integer(), permutation)
+  lead_template <- fastqtl_lead(character(), character(), integer(), integer(), n_perm = n_perm)
+  output <- if (!is.null(output_dir)) fastqtl_output_open(output_dir)
+  nominal_files <- list()
   nominal_parts <- list()
   lead_rounds <- list()
   conditioning <- rep(list(integer()), length(phenos))
@@ -186,17 +191,11 @@ fastqtl_cis <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
     if (length(active) == 0L) break
     lead_parts <- list()
     batches <- fastqtl_batches(active, candidate_counts, batch_size, block_bytes, return_nominal)
+    batch_files <- character(length(batches))
     for (batch in seq_along(batches)) {
       index <- batches[[batch]]
       seeds <- vapply(phenos[index], fastqtl_seed, integer(1L), seed = seed, round = round)
       if (verbose) message("FastQTL round ", round, ", batch ", batch, "/", length(batches))
-      if (!is.null(output)) {
-        cached <- fastqtl_output_read_batch(output, round, batch)
-        if (!is.null(cached)) {
-          lead_parts[[batch]] <- cached
-          next
-        }
-      }
       result <- .Call(
         "bigqtl_scan", geno, pheno, g_rows, p_rows, windows$order,
         windows$first[index], windows$last[index], p_cols[index], basis, seeds,
@@ -215,26 +214,23 @@ fastqtl_cis <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
                      n_perm)
       })
       lead_parts[[batch]] <- do.call(rbind, leads)
-      nominal <- NULL
       if (return_nominal) {
         nominal <- lapply(seq_along(index), function(j) {
           fit <- result[[j]]
-          k <- order(fit$column)
-          fastqtl_nominal(phenos[index[j]], snp_ids[fit$column[k]], fit$beta[k],
-                          fit$se[k], fit$p[k], fit$log_p[k], fit$cor[k], round)
+          fastqtl_nominal(phenos[index[j]], snp_ids, fit, round, permutation)
         })
         nominal <- do.call(rbind, nominal)
         if (is.null(output)) {
           nominal_parts[[length(nominal_parts) + 1L]] <- nominal
+        } else if (nrow(nominal)) {
+          batch_files[batch] <- fastqtl_output_write_batch(output, round, batch, nominal)
         }
-      }
-      if (!is.null(output)) {
-        fastqtl_output_cache_batch(output, round, batch, lead_parts[[batch]], nominal)
       }
     }
     lead <- do.call(rbind, lead_parts)
     lead$qvalue <- fastqtl_qvalues(lead$p_beta)
     lead_rounds[[length(lead_rounds) + 1L]] <- lead
+    nominal_files[[length(lead_rounds)]] <- batch_files[nzchar(batch_files)]
     keep <- which(!is.na(lead$qvalue) & lead$qvalue <= q_threshold & !is.na(lead$variant_index))
     active <- active[keep]
     for (j in seq_along(active)) {
@@ -247,15 +243,11 @@ fastqtl_cis <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
   nominal <- if (!return_nominal) NULL else nominal_template
   if (length(nominal_parts)) nominal <- do.call(rbind, nominal_parts)
   if (!is.null(output)) {
-    return(fastqtl_output_finish(output, lead, nominal))
+    arrow::write_parquet(lead, file.path(output, "lead.parquet"))
+    nominal_files <- unlist(nominal_files, use.names = FALSE)
+    if (length(nominal_files)) nominal <- arrow::open_dataset(nominal_files, format = "parquet")
   }
   list(nominal = nominal, lead = lead, metadata = metadata)
-}
-
-fastqtl_fbm_identity <- function(x) {
-  path <- normalizePath(x$backingfile, mustWork = TRUE)
-  list(path = path, file = file.info(path)[, c("size", "mtime")],
-       dimensions = dim(x), storage = x$type, code = if (inherits(x, "FBM.code256")) x$code256)
 }
 
 fastqtl_scalar <- function(x, name, minimum, maximum = Inf, integer = FALSE) {
@@ -368,11 +360,24 @@ fastqtl_seed <- function(pheno, seed, round) {
   as.integer(hash)
 }
 
-fastqtl_nominal <- function(pheno, snp, beta, se, p, log_p, cor, round) {
-  data.frame(pheno = rep_len(pheno, length(snp)), snp = snp, beta = beta, se = se,
-             t_stat = beta / se, pvalue = p, fdr = stats::p.adjust(p, "BH"),
-             log_p = log_p, cor = cor, round = rep_len(as.integer(round), length(snp)),
-             stringsAsFactors = FALSE)
+fastqtl_nominal <- function(pheno, snp_ids, fit, round, permutation) {
+  index <- order(as.integer(fit$column))
+  snp <- snp_ids[fit$column[index]]
+  beta <- as.double(fit$beta[index])
+  se <- as.double(fit$se[index])
+  p <- as.double(fit$p[index])
+  nominal <- data.frame(
+    pheno = rep_len(pheno, length(snp)), snp = snp, beta = beta, se = se,
+    t_stat = beta / se, pvalue = p, fdr = stats::p.adjust(p, "BH"),
+    round = rep_len(as.integer(round), length(snp)), stringsAsFactors = FALSE
+  )
+  if (permutation) {
+    nominal$cor <- as.double(fit$cor[index])
+    nominal$p_perm <- as.double(fit$p_perm[index])
+    nominal$p_beta <- as.double(fit$p_beta_snp[index])
+    nominal$p_emp2 <- as.double(fit$p_emp2[index])
+  }
+  nominal
 }
 
 fastqtl_lead <- function(pheno, chromosome, round, seed, fit = NULL,
@@ -394,13 +399,12 @@ fastqtl_lead <- function(pheno, chromosome, round, seed, fit = NULL,
   lead <- value("lead", NA_integer_)
   column <- at_lead(fit$column, NA_integer_)
   exceedances <- value("exceedances", NA_integer_)
-  data.frame(
+  summary <- data.frame(
     pheno = pheno, chromosome = chromosome, round = as.integer(round),
     snp = snp_ids[column],
     variant_index = column, allele1 = allele("allele1"), allele2 = allele("allele2"),
     beta = at_lead(fit$beta, NA_real_), se = at_lead(fit$se, NA_real_),
-    cor = at_lead(fit$cor, NA_real_),
-    pvalue = at_lead(fit$p, NA_real_), log_p = at_lead(fit$log_p, NA_real_),
+    pvalue = at_lead(fit$p, NA_real_),
     n_cis = rep_len(as.integer(n_cis), length(pheno)),
     n_tested = value("n_tested", 0L), exceedances = exceedances,
     p_empirical = if (n_perm > 0L) (exceedances + 1) / (n_perm + 1) else rep(NA_real_, length(pheno)),
@@ -410,6 +414,12 @@ fastqtl_lead <- function(pheno, chromosome, round, seed, fit = NULL,
     conditioning_snps = rep_len(paste(conditioned, collapse = ";"), length(pheno)), status = status,
     fit_status = value("fit_status", NA_character_), stringsAsFactors = FALSE
   )
+  if (n_perm > 0L) {
+    summary$cor <- at_lead(fit$cor, NA_real_)
+    summary$p_perm <- at_lead(fit$p_perm, NA_real_)
+    summary$p_emp2 <- at_lead(fit$p_emp2, NA_real_)
+  }
+  summary
 }
 
 fastqtl_qvalues <- function(p) {

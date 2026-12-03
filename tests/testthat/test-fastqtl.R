@@ -80,6 +80,8 @@ test_that("native nominal results agree with lm across independent FBM row maps"
 
   expect_false("empty" %in% result$nominal$pheno)
   expect_equal(result$lead$n_cis[result$lead$pheno == "empty"], 0)
+  expect_false(any(c("log_p", "cor", "p_perm", "p_beta", "p_emp2") %in% names(result$nominal)))
+  expect_false(any(c("log_p", "cor") %in% names(result$lead)))
 })
 
 test_that("native cis scans decode arbitrary code256 dosages", {
@@ -100,29 +102,32 @@ test_that("public wrappers expose the opt-in FastQTL engine", {
   }
 })
 
-test_that("exact intervals include both endpoints and handle nonfinite values", {
+test_that("exact intervals include both endpoints and retain monomorphic rows", {
   d <- make_fastqtl_fixture()
-  d$pheno_coord <- data.frame(pheno_name = c("a", "b"), chromosome = "1",
+  d$pheno_coord <- data.frame(pheno_name = "a", chromosome = "1",
                              start = 90, end = 92)
   geno_rows <- match(rownames(d$design), d$bigsnp$fam$sample.ID)
-  pheno_rows <- match(rownames(d$design), d$bigpheno$rowData$sample_name)
-  d$bigsnp$genotypes[geno_rows[1], 3] <- NA_real_
-  d$bigsnp$genotypes[geno_rows, 7] <- NA_real_
-  d$bigpheno$pheno[pheno_rows[1], 2] <- NA_real_
+  dosage <- d$dosage[, 3]
+  dosage[1] <- mean(dosage[-1])
+  d$bigsnp$genotypes[geno_rows[1], 3] <- dosage[1]
+  d$bigsnp$genotypes[geno_rows, 7] <- 1
   result <- fastqtl_cis(d$bigpheno, d$bigsnp, d$pheno_coord, d$design, cis_window = 0)
   expect_identical(result$nominal$snp, c("rs3", "rs7"))
   expect_true(is.na(result$nominal$pvalue[2]))
-  expect_equal(result$lead$n_cis, c(2L, 2L))
-  expect_equal(result$lead$n_tested, c(1L, 0L))
-  expect_identical(result$lead$status[2], "missing_phenotype")
+  expect_equal(result$lead$n_cis, 2L)
+  expect_equal(result$lead$n_tested, 1L)
 
-  dosage <- d$dosage[, 3]
-  dosage[1] <- mean(dosage[-1])
   fit <- lm(d$expression[, "a"] ~ dosage + d$design[, 1])
   expect_equal(result$nominal$beta[1], unname(coef(fit)[2]))
+
+  perm <- fastqtl_cis(d$bigpheno, d$bigsnp, d$pheno_coord, d$design,
+                     cis_window = 0, mode = "permutation", n_perm = 64L)
+  expect_identical(perm$nominal$snp, c("rs3", "rs7"))
+  expect_true(all(is.na(perm$nominal[2, c("cor", "p_perm", "p_beta", "p_emp2")])))
+  expect_equal(perm$lead$n_tested, 1L)
 })
 
-test_that("fixed permutations preserve genotype LD and account for covariates", {
+test_that("fixed permutations report SNP-wise and locus-wide probabilities", {
   d <- make_fastqtl_fixture()
   set.seed(100)
   n <- nrow(d$design)
@@ -134,24 +139,54 @@ test_that("fixed permutations preserve genotype LD and account for covariates", 
     cis <- which(d$bigsnp$map$chromosome == coords$chromosome &
                    d$bigsnp$map$physical.pos >= coords$start - 10 &
                    d$bigsnp$map$physical.pos <= coords$end + 10)
-    cov_qr <- qr(cbind(1, d$design))
-    x <- qr.resid(cov_qr, d$dosage[, cis])
+    out <- result$nominal[result$nominal$pheno == pheno, ]
+    expect_setequal(out$snp, d$bigsnp$map$marker.ID[cis])
+    cis <- match(out$snp, d$bigsnp$map$marker.ID)
     y <- d$expression[, pheno]
-    observed <- max(abs(cor(x, qr.resid(cov_qr, y))))
-    maxima <- apply(permutations, 2L, function(index) {
-      max(abs(cor(x, qr.resid(cov_qr, y[index]))))
-    })
+    covariate <- d$design[, 1L]
+    t_statistics <- function(response) {
+      vapply(cis, function(j) {
+        dosage <- d$dosage[, j]
+        summary(lm(response ~ dosage + covariate))$coefficients["dosage", "t value"]
+      }, numeric(1L))
+    }
+    observed <- t_statistics(y)
+    null <- apply(permutations, 2L, function(index) t_statistics(y[index]))^2
+    maxima <- apply(null, 2L, max)
+    tolerance <- 2^-30
+    differences <- null - observed^2
+    own_exceedances <- rowSums(differences > tolerance) +
+      rowSums(differences > -tolerance & differences <= tolerance) / 2
+    locus_exceedances <- rowSums(outer(observed^2 - tolerance, maxima, `<=`))
+    expect_equal(out$p_perm, (1 + own_exceedances) / (1 + ncol(null)))
+    expect_equal(out$p_emp2, (1 + locus_exceedances) / (1 + ncol(null)))
+    expect_true(all(out$p_emp2 >= out$p_perm))
+    expect_true(any(out$p_emp2 > out$p_perm))
+    expect_false("log_p" %in% names(out))
+
     lead <- result$lead[result$lead$pheno == pheno, ]
-    expect_equal(lead$p_empirical, (1 + sum(maxima >= observed)) / (1 + length(maxima)))
-    expect_true(is.finite(lead$p_beta) && lead$p_beta >= 0 && lead$p_beta <= 1)
+    lead_index <- match(lead$snp, out$snp)
+    expect_equal(lead$p_empirical, out$p_emp2[lead_index])
+    expect_equal(lead$p_beta, out$p_beta[lead_index])
+    expect_true(all(is.finite(out$p_beta) & out$p_beta >= 0 & out$p_beta <= 1))
+    expect_true(all(diff(out$p_beta[order(out$pvalue)]) >= 0))
+    nominal_df <- nrow(d$design) - 3L
+    r_squared <- observed^2 / (observed^2 + nominal_df)
+    expect_equal(out$cor, sign(observed) * sqrt(r_squared), tolerance = 1e-10)
+    p_effective <- pf(lead$effective_df * r_squared / (1 - r_squared),
+                      1, lead$effective_df, lower.tail = FALSE)
+    expect_equal(out$p_beta, pbeta(p_effective, lead$shape1, lead$shape2))
   }
 })
 
 test_that("nearly perfect fits retain finite standard errors and permutation counts", {
   d <- make_fastqtl_fixture(coded = TRUE)
   d$pheno_coord <- data.frame(pheno_name = "a", chromosome = "1", start = 110, end = 110)
+  # Keep the reference tail probability above double-precision underflow.
+  samples <- seq_len(36L)
+  d$design <- d$design[samples, , drop = FALSE]
   rows <- match(rownames(d$design), d$bigpheno$rowData$sample_name)
-  dosage <- d$dosage[, 1L]
+  dosage <- d$dosage[samples, 1L]
   covariate <- d$design[, 1L]
   y <- -2 * dosage + covariate + 1e-8 * sin(seq_along(dosage))
   d$bigpheno$pheno[rows, 1L] <- y
@@ -165,12 +200,15 @@ test_that("nearly perfect fits retain finite standard errors and permutation cou
   )
   fit <- lm(y ~ dosage + covariate)
   reference <- summary(fit)$coefficients["dosage", ]
-  log_p <- log(2) + pt(abs(reference[3L]), df.residual(fit), lower.tail = FALSE, log.p = TRUE)
+  p <- 2 * pt(abs(reference[3L]), df.residual(fit), lower.tail = FALSE)
   expect_identical(result$nominal$snp, "rs1")
   expect_equal(result$nominal$beta, unname(reference[1L]), tolerance = 1e-10)
   expect_equal(result$nominal$se / unname(reference[2L]), 1, tolerance = 1e-6)
-  expect_equal(result$nominal$log_p, unname(log_p), tolerance = 1e-8)
-  expect_equal(result$lead$p_empirical, 2 / (ncol(permutations) + 1L))
+  expect_equal(result$nominal$pvalue / unname(p), 1, tolerance = 1e-5)
+  expected <- 2 / (ncol(permutations) + 1L)
+  expect_equal(result$lead$p_empirical, expected)
+  expect_equal(result$nominal$p_perm, 1.5 / (ncol(permutations) + 1L))
+  expect_equal(result$nominal$p_emp2, expected)
 })
 
 test_that("permutation results are stable under worker and phenotype order changes", {
@@ -184,9 +222,20 @@ test_that("permutation results are stable under worker and phenotype order chang
     lead
   }
   expect_identical(sort_leads(one), sort_leads(two))
+  sort_nominal <- function(out) {
+    nominal <- out$nominal[order(out$nominal$round, out$nominal$pheno, out$nominal$snp), ]
+    rownames(nominal) <- NULL
+    nominal
+  }
+  expect_identical(sort_nominal(one), sort_nominal(two))
   bounded <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L,
                                  threads = 2L, block_bytes = 5000)
   expect_identical(sort_leads(one), sort_leads(bounded))
+  expect_identical(sort_nominal(one), sort_nominal(bounded))
+  lead_only <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L,
+                                  return_nominal = FALSE)
+  expect_null(lead_only$nominal)
+  expect_identical(sort_leads(one), sort_leads(lead_only))
   expect_error(run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L,
                                    block_bytes = 1), "block_bytes is too small")
 })
@@ -202,7 +251,7 @@ test_that("conditioning on the first discovered dosage exposes a second signal",
   expect_equal(diff(head(result$lead$round, 2L)), 1)
 })
 
-test_that("resumed Parquet output agrees with in-memory scans across batches and rounds", {
+test_that("streamed Parquet output agrees with in-memory scans across batches and rounds", {
   d <- make_fastqtl_fixture()
   path <- tempfile()
   on.exit(unlink(path, recursive = TRUE))
@@ -212,12 +261,13 @@ test_that("resumed Parquet output agrees with in-memory scans across batches and
                         return_nominal = TRUE, batch_size = 1L, output_dir = path)
   }
   expected <- run()
-  first <- run(path)
-  resumed <- run(path)
-  expect_equal(first$lead, expected$lead)
-  expect_equal(resumed$lead, expected$lead)
-  expect_equal(as.data.frame(as.data.frame(resumed$nominal)), expected$nominal,
+  streamed <- run(path)
+  expect_equal(streamed$lead, expected$lead)
+  expect_error(run(path), "not empty")
+  expect_equal(as.data.frame(as.data.frame(streamed$nominal)), expected$nominal,
                ignore_attr = "row.names")
+  persisted_lead <- as.data.frame(arrow::read_parquet(file.path(path, "fastqtl", "lead.parquet")))
+  expect_equal(persisted_lead, expected$lead, ignore_attr = "row.names")
 })
 
 test_that("the pinned FastQTL CLI matches the FBM calculation on the same dosages", {

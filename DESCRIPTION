@@ -17,7 +17,6 @@ Imports:
     bigsnpr,
     parallel,
     arrow,
-    filelock,
     Rcpp,
     stats
 LinkingTo:
