@@ -1,0 +1,66 @@
+--- a/src/scan.cpp
++++ b/src/scan.cpp
+@@ -31,6 +31,20 @@
+ using Values = std::vector<double>;
+ using Indices = std::vector<Index>;
+ constexpr double missing = std::numeric_limits<double>::quiet_NaN();
++using ProfileClock = std::chrono::steady_clock;
++struct NominalProfile {
++    double kernel = 0;
++    double conversion = 0;
++    double fits = 0;
++    double total = 0;
++    Index kernel_calls = 0;
++    Index fallback_calls = 0;
++};
++NominalProfile nominal_profile;
++double profile_seconds(ProfileClock::time_point begin) {
++    return std::chrono::duration<double>(ProfileClock::now() - begin).count();
++}
++
+ constexpr Index max_fit_chunk = 4096;
+ // Window index, stock accessor column index, R index and regression outputs.
+ constexpr Index fit_column_bytes = 2 * sizeof(Index) + sizeof(int) + 3 * sizeof(double);
+@@ -290,7 +304,10 @@
+             if (chunk.empty()) continue;
+             Rcpp::IntegerVector fit_columns(chunk.size());
+             for (Index k = 0; k < chunk.size(); ++k) fit_columns[k] = columns[chunk[k]] + 1;
++            const auto profile_kernel_start = ProfileClock::now();
+             const auto fits = genotype.fit(fit_rows, fit_columns, design, phenotype_view, fit_cores);
++            nominal_profile.kernel += profile_seconds(profile_kernel_start);
++            ++nominal_profile.kernel_calls;
+             const Rcpp::NumericVector betas = fits[0], errors = fits[1];
+             for (Index k = 0; k < chunk.size(); ++k) {
+                 const Index j = chunk[k], col = columns[j];
+@@ -304,6 +321,7 @@
+                 // inputs and near-perfect fits using the projected vectors.
+                 const bool collinear = !std::isfinite(xx) || xx <= n * tolerance;
+                 if (collinear || se * se * df <= term * tolerance) {
++                    ++nominal_profile.fallback_calls;
+                     genotype.read(col, grows, dosage);
+                     xx = project(dosage, basis);
+                     if (xx > 0 && std::isfinite(xx)) {
+@@ -611,11 +629,22 @@
+     const arma::mat design(basis.data(), n, rank, false, true);
+     Rcpp::List output(count);
+     if (!n_perm) {
++        nominal_profile = NominalProfile{};
++        const auto profile_total_start = ProfileClock::now();
+         for (Index i = 0; i < count; ++i) {
+             Result result;
++            auto profile_phase_start = ProfileClock::now();
+             scan.fit(tasks[i], result, static_cast<int>(cores), design);
++            nominal_profile.fits += profile_seconds(profile_phase_start);
++            profile_phase_start = ProfileClock::now();
+             output[i] = to_r(result, df, false);
+-        }
++            nominal_profile.conversion += profile_seconds(profile_phase_start);
++        }
++        nominal_profile.total = profile_seconds(profile_total_start);
++        Rcpp::Rcout << "NOMINAL_PROFILE\t" << count << "\t" << nominal_profile.total
++            << "\t" << nominal_profile.kernel << "\t" << nominal_profile.fits
++            << "\t" << nominal_profile.conversion << "\t" << nominal_profile.kernel_calls
++            << "\t" << nominal_profile.fallback_calls << "\n";
+         return output;
+     }
+ 

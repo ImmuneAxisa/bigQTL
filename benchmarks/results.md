@@ -56,6 +56,20 @@ The following rows illustrate the output. [CSV](snp-permutation-example.csv)
 | chr18_111778_G_A_b38 | 0.0009985 | 0.000999 | 0.86324 | 0.86513 |
 | chr18_1060044_C_A_b38 | 0.04994 | 0.05794 | 1 | 1 |
 
+## Nominal performance audit
+
+A separate diagnostic profile found 22.952 elapsed seconds in the stock fitter,
+0.103 seconds in other per-phenotype C++ fitting work, and 0.595 seconds in native
+result conversion/p-value calculation. Rprof identified 3.14 sampled seconds of
+base R result binding. R metadata, design and window preparation took about
+38 ms in total; six empty native calls with the full map took a median 3 ms.
+There is no raw genotype/phenotype missingness scan. Each unique variant occurs
+in 8.684 phenotype windows on average, and the stock fitter repeats its genotype
+covariate projection for each occurrence. Faster result concatenation and reuse
+of these projections are the remaining targets. These diagnostic observations
+do not replace the repeated benchmark above. [Full audit, limitations and
+reproduction](nominal-profile/README.md)
+
 ## Earlier compiled-kernel refactor
 
 The current backend invokes the compiled `bigstatsr::univLinReg5` routine for observed regressions. C++ reads phenotype and genotype FBMs directly. Permutation workers reuse the fitted genotype denominators and retain the same locus-wide inference. A regression test disables R-side FBM extraction and runs nominal, permutation and conditional scans successfully.

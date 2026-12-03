@@ -1,0 +1,42 @@
+Metadata validation (warm median seconds; 5 runs)
+user.self  sys.self   elapsed 
+     0.02      0.00      0.02 
+Design matrix and QR (warm median seconds; 20 runs)
+user.self  sys.self   elapsed 
+   0.0025    0.0000    0.0030 
+Cis window indexing (warm median seconds; 5 runs)
+user.self  sys.self   elapsed 
+    0.015     0.000     0.015 
+$samples
+[1] 445
+
+$phenotypes
+[1] 301
+
+$genotyped_variants
+[1] 337133
+
+$rank
+[1] 27
+
+$variants_in_any_window
+[1] 337133
+
+$max_window_membership
+[1] 26
+
+$mean_window_membership
+[1] 8.684463
+
+$nominal_pairs
+[1] 2927819
+
+$native_calls
+[1] 6
+
+$stock_kernel_calls
+[1] 859
+
+$variant_map_already_sorted
+[1] TRUE
+

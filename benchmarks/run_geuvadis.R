@@ -135,7 +135,13 @@ main <- function() {
   if (nzchar(profile_method)) {
     if (!profile_method %in% names(methods)) stop("Unknown benchmark method: ", profile_method)
     gc()
+    rprof_file <- Sys.getenv("BIGQTL_BENCH_RPROF_FILE")
+    if (nzchar(rprof_file)) {
+      Rprof(rprof_file, interval = 0.01)
+      on.exit(Rprof(NULL), add = TRUE)
+    }
     elapsed <- system.time(methods[[profile_method]](file.path(output, "profile")))[["elapsed"]]
+    if (nzchar(rprof_file)) Rprof(NULL)
     message("Profiled ", profile_method, " in ", elapsed, " seconds (FBM setup ",
             load_fbm_seconds, " seconds). Output: ", output)
     return(invisible(NULL))
