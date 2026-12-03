@@ -2,6 +2,12 @@
 
 Design for review • December 2026
 
+The [progressive output amendment](progressive-output.md) supersedes this plan's
+output design where more specific: complete genome-wide SNP results must be
+written progressively using bounded native batches and returned as a lazy
+Dataset. It adds memory accounting, shard/row-group policies, oversized-locus
+handling and production-scale output benchmarks. It proposes no resume workflow.
+
 ## Decision and scope
 
 Add an opt-in FastQTL-compatible cis engine to bigQTL. Its production inputs are the existing genotype and phenotype FBMs, sample and locus metadata, and a compact covariate matrix. A native chromosome or batch call owns the phenotype loop. Use the original FastQTL executable as the numerical reference on fixtures. VCF, BED, bgzip, and tabix are reference-harness dependencies only. Deliver nominal and fixed-count permutation discovery first, followed by conditional analysis. Keep the existing backend selectable and preserve its defaults.

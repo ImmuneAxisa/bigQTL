@@ -7,6 +7,26 @@ and one BLAS thread. They have no warm-up and do not replace the repeated timing
 benchmark. The production regression code was unchanged: timers were installed
 in a separate source copy and R library.
 
+## Genome-wide output requirement
+
+The 301-feature panel does not establish production output scalability. For
+20,000 features with 10,000 cis SNPs each, 200 million result rows require 8 GB
+for the five nominal double columns alone, before identifiers, conversion
+buffers and copies. Progressive disk output is a requirement for complete
+genome-wide statistics; concatenation must stay within bounded batches.
+
+The existing `output_dir` path already writes batches progressively and returns
+an Arrow Dataset. Its per-gene R assembly, approximate batching budget, and
+oversized-single-gene exception remain gaps. Moving concatenation into C++ must
+not replace this with whole-run accumulation. Streaming controls RAM growth;
+optional explicit row-retention policies additionally control total disk output.
+
+The [amended output plan](../../docs/plans/progressive-output.md) specifies native
+column assembly, bounded buffers and backpressure, progressive Parquet row groups
+and shard rotation, lazy R results, oversized-locus spill handling, inference-safe
+filtering, writer alternatives, and output-scaling benchmarks. It preserves the
+decision to remove checkpoint/resume machinery. This is a plan amendment only.
+
 ## Measured costs
 
 The profiled native run took 30.394 elapsed seconds; legacy took 33.193 seconds.
