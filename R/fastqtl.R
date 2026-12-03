@@ -153,6 +153,8 @@ fastqtl_cis <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
   windows$last[short] <- windows$first[short] - 1L
 
   metadata <- list(
+    regression_engine = "bigstatsr::univLinReg5",
+    regression_engine_version = as.character(utils::packageVersion("bigstatsr")),
     mode = mode, phenotype_transform = if (do_rint) "Blom RINT" else "as supplied",
     coordinate_convention = "inclusive start/end and inclusive cis padding on supplied assembly",
     effect_units = "phenotype units per unit of stored genotype dosage",

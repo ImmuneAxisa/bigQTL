@@ -22,6 +22,7 @@ Imports:
     stats
 LinkingTo:
     Rcpp,
+    RcppArmadillo,
     bigstatsr,
     rmio
 SystemRequirements: C++17

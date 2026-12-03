@@ -144,8 +144,7 @@ eigenMT_batch(bigsnp, pheno_coord = pheno_coord_df, ind.row = ind_row, ncores = 
 
 # Native FastQTL-compatible scans
 
-The native engine reads phenotype and genotype FBMs directly. C++ workers own
-the phenotype scan within each bounded batch. Supply precomputed covariates in
+The native engine reads phenotype and genotype FBMs directly. C++ owns the phenotype scan within each bounded batch. Supply precomputed covariates in
 a matrix or data frame with sample IDs as row names. Automatic PCs default to
 zero and phenotype rank normalization defaults to `FALSE` across the public
 wrappers. To reproduce earlier preprocessing defaults, request
@@ -192,6 +191,18 @@ during a scan. A file lock excludes concurrent writers.
 also consume memory. In-memory nominal results grow with the number of tested
 pairs. Output batches are sized by estimated result rows, with a single
 phenotype as the smallest unit.
+
+Observed regressions call the compiled `bigstatsr::univLinReg5` routine used by
+`big_univLinReg`, directly from C++. Both phenotype and genotype values are read
+through their FBM pointers inside C++. R aligns IDs and constructs the covariate
+basis before the scan, then formats results and writes output between batches.
+No phenotype or SNP vector is extracted by R inside the scan. The compiled
+fitter runs on the main R thread because it allocates R objects. Nominal scans
+can parallelize SNPs through the fitter's OpenMP support. Permutation scans
+reuse the fitted genotype denominators and dispatch shuffles to C++ workers.
+A selective direct-residual fallback handles numerical cancellation in nearly
+collinear or nearly perfect fits. The compiled header is supplied by the existing
+GPL-3 `bigstatsr` dependency, with linear algebra supplied by RcppArmadillo.
 
 The implementation follows FastQTL's effective-DF and beta-fit method using
 independently written code. It uses double precision and deterministic streams

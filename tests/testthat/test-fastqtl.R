@@ -147,6 +147,32 @@ test_that("fixed permutations preserve genotype LD and account for covariates", 
   }
 })
 
+test_that("nearly perfect fits retain finite standard errors and permutation counts", {
+  d <- make_fastqtl_fixture(coded = TRUE)
+  d$pheno_coord <- data.frame(pheno_name = "a", chromosome = "1", start = 110, end = 110)
+  rows <- match(rownames(d$design), d$bigpheno$rowData$sample_name)
+  dosage <- d$dosage[, 1L]
+  covariate <- d$design[, 1L]
+  y <- -2 * dosage + covariate + 1e-8 * sin(seq_along(dosage))
+  d$bigpheno$pheno[rows, 1L] <- y
+
+  set.seed(101L)
+  n <- length(y)
+  permutations <- cbind(seq_len(n), replicate(39L, sample.int(n)))
+  result <- fastqtl_cis(
+    d$bigpheno, d$bigsnp, d$pheno_coord, d$design, cis_window = 0,
+    mode = "permutation", fixed_permutations = permutations, return_nominal = TRUE
+  )
+  fit <- lm(y ~ dosage + covariate)
+  reference <- summary(fit)$coefficients["dosage", ]
+  log_p <- log(2) + pt(abs(reference[3L]), df.residual(fit), lower.tail = FALSE, log.p = TRUE)
+  expect_identical(result$nominal$snp, "rs1")
+  expect_equal(result$nominal$beta, unname(reference[1L]), tolerance = 1e-10)
+  expect_equal(result$nominal$se / unname(reference[2L]), 1, tolerance = 1e-6)
+  expect_equal(result$nominal$log_p, unname(log_p), tolerance = 1e-8)
+  expect_equal(result$lead$p_empirical, 2 / (ncol(permutations) + 1L))
+})
+
 test_that("permutation results are stable under worker and phenotype order changes", {
   d <- make_fastqtl_fixture()
   one <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L)
@@ -314,4 +340,21 @@ test_that("the pinned FastQTL CLI matches the FBM calculation on the same dosage
     expect_lt(abs(lead$p_empirical - ref$p_empirical[j]), 1e-6)
     expect_lt(abs(log10(lead$p_beta) - log10(ref$p_beta[j])), 0.02)
   }
+})
+
+test_that("native scans read both FBMs with R extraction disabled", {
+  d <- make_fastqtl_fixture(coded = TRUE)
+  invisible(capture.output(base::trace(
+    "[", signature = "FBM", where = asNamespace("bigstatsr"),
+    tracer = quote(stop("R-side FBM extraction invoked")), print = FALSE
+  )))
+  on.exit(invisible(capture.output(base::untrace(
+    "[", signature = "FBM", where = asNamespace("bigstatsr")
+  ))), add = TRUE)
+  expect_error(d$bigpheno$pheno[1L, 1L], "R-side FBM extraction invoked")
+  expect_error(d$bigsnp$genotypes[1L, 1L], "R-side FBM extraction invoked")
+  expect_gt(nrow(run_fastqtl_fixture(d, threads = 2L)$nominal), 0L)
+  perm <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L,
+                             conditional_rounds = 1L, q_threshold = 1, threads = 2L)
+  expect_equal(max(perm$lead$round), 1L)
 })

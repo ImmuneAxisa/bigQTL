@@ -1,7 +1,11 @@
-#include <Rcpp.h>
+#include <bigstatsr/univLinReg.hpp>
 #include <R_ext/Rdynload.h>
 #include <R_ext/Visibility.h>
 #include <bigstatsr/FBM.h>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -24,6 +28,8 @@ using Index = std::size_t;
 using Values = std::vector<double>;
 using Indices = std::vector<Index>;
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
+constexpr Index max_fit_chunk = 4096;
+constexpr Index fit_column_bytes = sizeof(Index) + 4 * sizeof(double);
 
 struct MatrixView {
     Rcpp::XPtr<FBM> address;
@@ -135,7 +141,7 @@ double project(Values& x, const Values& basis) {
     return residual > original * tolerance * tolerance ? residual : 0;
 }
 
-bool impute(Values& x) {
+bool center_dosage(Values& x) {
     double sum = 0;
     Index observed = 0;
     for (const double value : x) {
@@ -148,11 +154,42 @@ bool impute(Values& x) {
     if (observed == 0) return false;
     const double mean = sum / observed;
     if (!std::isfinite(mean)) return false;
-    for (auto& value : x) {
-        if (std::isnan(value)) value = mean;
-    }
+    for (auto& value : x) value = std::isnan(value) ? 0 : value - mean;
     return true;
 }
+
+// The upstream regression reads each column in row order. Decode and center
+// the column once per thread to keep its cross-products well conditioned.
+struct DosageAccess {
+    const MatrixView& genotype;
+    const Indices& rows;
+    const Indices& columns;
+    const Indices& selected;
+    bool contiguous;
+    std::vector<Values>& scratch;
+    Values& centered_ss;
+
+    Index nrow() const { return rows.size(); }
+    Index ncol() const { return selected.size(); }
+
+    double operator()(Index i, Index j) const {
+#ifdef _OPENMP
+        Values& dosage = scratch[omp_get_thread_num()];
+#else
+        Values& dosage = scratch.front();
+#endif
+        if (i == 0) {
+            genotype.read(columns[selected[j]], rows, contiguous, dosage);
+            if (center_dosage(dosage)) {
+                centered_ss[j] = norm2(dosage);
+            } else {
+                centered_ss[j] = 0;
+                std::fill(dosage.begin(), dosage.end(), 0);
+            }
+        }
+        return dosage[i];
+    }
+};
 
 void rank_normalize(Values& y, Indices& order, const Values& quantiles) {
     std::iota(order.begin(), order.end(), 0);
@@ -191,6 +228,8 @@ struct Task {
 struct Result {
     std::vector<Candidate> candidates;
     Values maxima;
+    Values y;
+    Values scales;
     Index n_cis = 0;
     Index n_tested = 0;
     int lead = -1;
@@ -209,31 +248,37 @@ struct Scan {
     const int* fixed_perms;
     Index n_perm;
     Index perm_batch;
+    Index fit_chunk;
     double df;
     bool return_nominal;
     bool g_contiguous;
     bool p_contiguous;
 
-    void run(const Task& task, Result& result, const std::atomic<bool>& stop) const {
+    void fit(const Task& task, Result& result, int cores, const arma::mat& design) const {
         const Index n = grows.size();
+        const auto candidate_in_window = [&](Index j) {
+            return std::find(task.conditioning.begin(), task.conditioning.end(), columns[j]) ==
+                task.conditioning.end();
+        };
         for (Index j = task.begin; j < task.end; ++j) {
-            if (stop.load(std::memory_order_relaxed)) return;
-            if (std::find(task.conditioning.begin(), task.conditioning.end(), columns[j]) ==
-                task.conditioning.end()) ++result.n_cis;
+            if ((j - task.begin) % max_fit_chunk == 0) Rcpp::checkUserInterrupt();
+            if (candidate_in_window(j)) ++result.n_cis;
         }
         if (!result.n_cis) return;
-        Values y(n), observed(n), dosage(n);
-        Indices order(n);
+
+        Values y(n), dosage(n);
         phenotype.read(task.phenotype, prows, p_contiguous, y);
         if (!std::all_of(y.cbegin(), y.cend(), [](double value) { return std::isfinite(value); })) {
             result.status = "missing_phenotype";
             return;
         }
-        if (!quantiles.empty()) rank_normalize(y, order, quantiles);
+        if (!quantiles.empty()) {
+            Indices order(n);
+            rank_normalize(y, order, quantiles);
+        }
         for (const Index col : task.conditioning) {
             genotype.read(col, grows, g_contiguous, dosage);
-            if (!impute(dosage)) continue;
-            center(dosage);
+            if (!center_dosage(dosage)) continue;
             center(y);
             const double ss = norm2(dosage);
             if (ss > 0) {
@@ -241,71 +286,74 @@ struct Scan {
                 for (Index i = 0; i < n; ++i) y[i] -= slope * dosage[i];
             }
         }
-        observed = y;
+        center(y);
+        Values observed(y);
         const double yy = project(observed, basis);
         if (!(yy > 0 && std::isfinite(yy))) {
             result.status = "constant_phenotype";
             return;
         }
-        const double observed_scale = std::sqrt(yy);
-        const double inverse = 1 / observed_scale;
-        for (auto& value : observed) value *= inverse;
-
-        // Permutation batches occupy bounded memory. When the complete
-        // phenotype-permutation matrix fits, each dosage is projected once.
-        result.maxima.resize(n_perm);
-        Values shuffled(n_perm ? perm_batch * n : 0);
-        Values work(n_perm ? n : 0);
-        std::mt19937 engine(task.seed);
+        if (n_perm) result.scales.resize(task.end - task.begin);
+        if (return_nominal) result.candidates.reserve(result.n_cis);
         double best = -1;
         double best_distance = std::numeric_limits<double>::infinity();
-        if (return_nominal) result.candidates.reserve(result.n_cis);
-        Index first_perm = 0;
-        do {
-            const Index batch = std::min(n_perm - first_perm, perm_batch);
-            for (Index b = 0; b < batch; ++b) {
-                if (stop.load(std::memory_order_relaxed)) return;
-                double* target = shuffled.data() + b * n;
-                if (fixed_perms == nullptr) {
-                    std::iota(order.begin(), order.end(), 0);
-                    std::shuffle(order.begin(), order.end(), engine);
-                    for (Index i = 0; i < n; ++i) work[i] = y[order[i]];
-                } else {
-                    const int* fixed = fixed_perms + (first_perm + b) * n;
-                    for (Index i = 0; i < n; ++i) work[i] = y[fixed[i] - 1];
-                }
-                const double ss = project(work, basis);
-                if (ss > 0 && std::isfinite(ss)) {
-                    const double scale = 1 / std::sqrt(ss);
-                    for (Index i = 0; i < n; ++i) target[i] = work[i] * scale;
-                } else {
-                    std::fill_n(target, n, 0);
-                }
+        // Keep one bounded chunk so interrupts are serviced while scanning wide
+        // cis windows. Matrix inputs are read directly from the FBM in each fit.
+        const int fit_cores = static_cast<int>(std::min({static_cast<Index>(cores),
+                                                        result.n_cis, fit_chunk}));
+        std::vector<Values> scratch(fit_cores, Values(n));
+        Indices chunk;
+        chunk.reserve(std::min(fit_chunk, result.n_cis));
+        const arma::vec phenotype_view(y.data(), n, false, true);
+        for (Index begin = task.begin; begin < task.end; begin += fit_chunk) {
+            Rcpp::checkUserInterrupt();
+            chunk.clear();
+            const Index end = begin + std::min(fit_chunk, task.end - begin);
+            for (Index j = begin; j < end; ++j) {
+                if (candidate_in_window(j)) chunk.push_back(j);
             }
-            for (Index j = task.begin; j < task.end; ++j) {
-                if (stop.load(std::memory_order_relaxed)) return;
-                const Index col = columns[j];
-                if (std::find(task.conditioning.begin(), task.conditioning.end(), col) !=
-                    task.conditioning.end()) continue;
+            if (chunk.empty()) continue;
+            Values centered_ss(chunk.size());
+            const DosageAccess access{genotype, grows, columns, chunk, g_contiguous,
+                                      scratch, centered_ss};
+            const auto fits = bigstatsr::univLinReg5(access, design, phenotype_view, fit_cores);
+            const Rcpp::NumericVector betas = fits[0], errors = fits[1];
+            for (Index k = 0; k < chunk.size(); ++k) {
+                const Index j = chunk[k], col = columns[j];
                 Candidate candidate(static_cast<int>(col + 1));
-                genotype.read(col, grows, g_contiguous, dosage);
-                const double xx = impute(dosage) ? project(dosage, basis) : 0;
-                if (xx > 0 && std::isfinite(xx)) {
-                    const double scale = std::sqrt(xx);
-                    if (first_perm == 0) {
-                        ++result.n_tested;
-                        const double xy = dot(observed.data(), dosage.data(), n);
-                        const double normalized_slope = xy / xx;
-                        candidate.cor = std::max(-1.0, std::min(1.0, xy / scale));
-                        candidate.beta = normalized_slope * observed_scale;
-                        double rss = 0;
-                        for (Index i = 0; i < n; ++i) {
-                            const double residual = observed[i] - normalized_slope * dosage[i];
-                            rss += residual * residual;
+                if (centered_ss[k] > 0 && std::isfinite(centered_ss[k])) {
+                    double beta = betas[k], se = errors[k];
+                    const double term = beta * beta + se * se * df;
+                    // The fitted and residual sums of squares add to yy.
+                    double xx = yy / term;
+                    const double tolerance = 64 * n * std::numeric_limits<double>::epsilon();
+                    // The upstream formula uses differences of cross-products.
+                    // Recompute close cancellations directly to preserve precision.
+                    const bool collinear = !std::isfinite(xx) || xx <= centered_ss[k] * tolerance;
+                    if (collinear || se * se * df <= term * tolerance) {
+                        genotype.read(col, grows, g_contiguous, dosage);
+                        center_dosage(dosage);
+                        xx = project(dosage, basis);
+                        if (xx > 0 && std::isfinite(xx)) {
+                            beta = dot(observed.data(), dosage.data(), n) / xx;
+                            double rss = 0;
+                            for (Index i = 0; i < n; ++i) {
+                                const double residual = observed[i] - beta * dosage[i];
+                                rss += residual * residual;
+                            }
+                            se = std::sqrt(rss / df) / std::sqrt(xx);
                         }
-                        candidate.se = std::sqrt(rss / df) * (observed_scale / scale);
-                        candidate.t = candidate.se > 0 ? std::abs(candidate.beta) / candidate.se :
+                    }
+                    if (xx > 0 && std::isfinite(xx) && std::isfinite(beta) && std::isfinite(se)) {
+                        ++result.n_tested;
+                        candidate.beta = beta;
+                        candidate.se = se;
+                        candidate.t = se > 0 ? std::abs(beta) / se :
                             std::numeric_limits<double>::infinity();
+                        const double correlation = std::isfinite(candidate.t) ?
+                            candidate.t / std::hypot(candidate.t, std::sqrt(df)) : 1;
+                        candidate.cor = std::copysign(correlation, beta);
+                        if (n_perm) result.scales[j - task.begin] = (collinear ? -1 : 1) / std::sqrt(xx);
                         const double absolute = std::abs(candidate.cor);
                         const double distance = std::max({task.interval_start - positions[j], 0.0,
                                                           positions[j] - task.interval_end});
@@ -320,25 +368,65 @@ struct Scan {
                             }
                         }
                     }
-                    for (Index b = 0; b < batch; ++b) {
-                        if (stop.load(std::memory_order_relaxed)) return;
-                        const double* perm = shuffled.data() + b * n;
-                        const double absolute = std::min(1.0, std::abs(dot(perm, dosage.data(), n) / scale));
-                        double& maximum = result.maxima[first_perm + b];
-                        if (absolute > maximum) maximum = absolute;
-                    }
                 }
-                if (return_nominal && first_perm == 0) result.candidates.push_back(candidate);
+                if (return_nominal) result.candidates.push_back(candidate);
             }
-            if (result.lead < 0) {
-                result.maxima.clear();
-                result.status = "no_valid_variant";
-                return;
-            }
-            first_perm += batch;
-        } while (first_perm < n_perm);
+        }
+        if (result.lead < 0) {
+            result.status = "no_valid_variant";
+            return;
+        }
+        if (n_perm) result.y = std::move(y);
         result.status = "ok";
     }
+
+    void permute(const Task& task, Result& result, const std::atomic<bool>& stop) const {
+        if (result.lead < 0) return;
+        const Index n = grows.size();
+        result.maxima.resize(n_perm);
+        Values shuffled(perm_batch * n), work(n), dosage(n);
+        Indices order(fixed_perms == nullptr ? n : 0);
+        std::mt19937 engine(task.seed);
+        for (Index first_perm = 0; first_perm < n_perm; first_perm += perm_batch) {
+            const Index batch = std::min(n_perm - first_perm, perm_batch);
+            for (Index b = 0; b < batch; ++b) {
+                if (stop.load(std::memory_order_relaxed)) return;
+                double* target = shuffled.data() + b * n;
+                if (fixed_perms == nullptr) {
+                    std::iota(order.begin(), order.end(), 0);
+                    std::shuffle(order.begin(), order.end(), engine);
+                    for (Index i = 0; i < n; ++i) work[i] = result.y[order[i]];
+                } else {
+                    const int* fixed = fixed_perms + (first_perm + b) * n;
+                    for (Index i = 0; i < n; ++i) work[i] = result.y[fixed[i] - 1];
+                }
+                const double ss = project(work, basis);
+                if (ss > 0 && std::isfinite(ss)) {
+                    const double scale = 1 / std::sqrt(ss);
+                    for (Index i = 0; i < n; ++i) target[i] = work[i] * scale;
+                } else {
+                    std::fill_n(target, n, 0);
+                }
+            }
+            for (Index j = task.begin; j < task.end; ++j) {
+                if (stop.load(std::memory_order_relaxed)) return;
+                const double scale = result.scales[j - task.begin];
+                if (scale == 0) continue;
+                genotype.read(columns[j], grows, g_contiguous, dosage);
+                center_dosage(dosage);
+                // Near-collinear variants need residualized dosages to avoid
+                // amplifying roundoff in the shuffled phenotype's projection.
+                if (scale < 0) project(dosage, basis);
+                for (Index b = 0; b < batch; ++b) {
+                    const double* perm = shuffled.data() + b * n;
+                    const double absolute = std::min(1.0, std::abs(dot(perm, dosage.data(), n) * scale));
+                    double& maximum = result.maxima[first_perm + b];
+                    if (absolute > maximum) maximum = absolute;
+                }
+            }
+        }
+    }
+
 };
 
 Rcpp::List to_r(const Result& result, double df) {
@@ -363,7 +451,7 @@ Rcpp::List to_r(const Result& result, double df) {
     if (result.lead >= 0 && !result.maxima.empty()) {
         const double lead = std::abs(result.candidates[result.lead].cor);
         exceedances = std::count_if(result.maxima.begin(), result.maxima.end(),
-                                    [&](double maximum) { return maximum >= lead; });
+                                    [&](double maximum) { return maximum >= lead - 8 * std::numeric_limits<double>::epsilon() * lead; });
         const auto fit = fit_permutation_beta(lead, result.maxima, df, result.n_cis);
         effective_df = fit.effective_df;
         shape1 = fit.shape1;
@@ -411,7 +499,7 @@ extern "C" SEXP bigqtl_scan(
         conditioning.size() != count || static_cast<Index>(intervals.nrow()) != count ||
         intervals.ncol() != 2 || positions.size() != columns.size())
         Rcpp::stop("Inconsistent FBM scan metadata.");
-    const auto basis = Values(basis_matrix.begin(), basis_matrix.end());
+    auto basis = Values(basis_matrix.begin(), basis_matrix.end());
     if (!std::all_of(basis.cbegin(), basis.cend(), [](double value) { return std::isfinite(value); }))
         Rcpp::stop("Non-finite design basis.");
 
@@ -441,6 +529,7 @@ extern "C" SEXP bigqtl_scan(
     }
     std::vector<Task> tasks;
     tasks.reserve(count);
+    Index max_window = 0;
     for (Index i = 0; i < count; ++i) {
         Index begin = 0, end = 0;
         if (first[i] <= last[i]) {
@@ -448,6 +537,7 @@ extern "C" SEXP bigqtl_scan(
                 Rcpp::stop("Cis window is out of bounds.");
             begin = first[i] - 1;
             end = last[i];
+            max_window = std::max(max_window, end - begin);
         }
         tasks.push_back({pheno_columns[i], begin, end, static_cast<unsigned int>(seeds[i]),
                          intervals(i, 0), intervals(i, 1),
@@ -463,55 +553,77 @@ extern "C" SEXP bigqtl_scan(
         }
     }
 
-    const Index values_per_worker = 5 * sizeof(double) + sizeof(Index);
-    if (n > std::numeric_limits<Index>::max() / values_per_worker)
-        Rcpp::stop("Sample count exceeds the supported scratch size.");
-    const Index per_column = n * sizeof(double);
-    const Index sample_scratch = 3 * per_column + n * sizeof(Index);
     const Index bytes = static_cast<Index>(budget);
-    const Index scan_scratch = sample_scratch + (n_perm ? 2 * per_column : 0);
     const Index perm_count = static_cast<Index>(n_perm);
-    // Keep at most one result per worker. Reserve another vector of length
-    // n_perm for the main thread's beta fit.
-    if (count && (scan_scratch > bytes ||
-                  perm_count > (bytes - scan_scratch) / (2 * sizeof(double))))
-        Rcpp::stop("block_bytes is too small for one FBM scan worker and the permutation fit.");
-    const Index fit_scratch = count ? perm_count * sizeof(double) : 0;
-    const Index base_scratch = sample_scratch + (n_perm ? per_column + fit_scratch : 0);
-    const Index minimum = scan_scratch + fit_scratch;
-    const Index workers = count ? std::min({count, static_cast<Index>(threads),
-                                           (bytes - fit_scratch) / minimum}) : 0;
-    const Index perm_batch = n_perm && workers ? std::min(perm_count,
-        ((bytes - fit_scratch) / workers - base_scratch) / per_column) : 0;
+    const Index values_per_sample = 7 * sizeof(double) + sizeof(Index);
+    if (n > (std::numeric_limits<Index>::max() - fit_column_bytes) / values_per_sample ||
+        max_window > std::numeric_limits<Index>::max() / sizeof(double))
+        Rcpp::stop("Sample count or cis window exceeds the supported scratch size.");
+    const Index per_column = n * sizeof(double);
+    const Index per_fit_thread = per_column + rank * sizeof(double);
+    const Index fit_workspace = 4 * per_column + rank * sizeof(double);
+    const Index one_fit = fit_workspace + per_fit_thread + fit_column_bytes;
+    const Index one_perm_batch = 4 * per_column + n * sizeof(Index);
+    const Index scale_scratch = n_perm ? max_window * sizeof(double) : 0;
+    const Index sample_minimum = n_perm ? std::max(one_fit, one_perm_batch) : one_fit;
+    // Leave space for the per-slot maxima and the main thread's beta fit.
+    if (count && (sample_minimum > bytes || scale_scratch > bytes - sample_minimum ||
+                  perm_count > (bytes - sample_minimum - scale_scratch) / (2 * sizeof(double))))
+        Rcpp::stop("block_bytes is too small for one FBM scan and the permutation fit.");
+    const Index maxima_bytes = count ? perm_count * sizeof(double) : 0;
+    const Index minimum = count ? sample_minimum + scale_scratch + maxima_bytes : 0;
+    const Index workers = n_perm && count ? std::min({count, static_cast<Index>(threads),
+                                           (bytes - maxima_bytes) / minimum}) : 0;
+    const Index fit_bytes = workers ? (bytes - maxima_bytes) / workers - scale_scratch : bytes;
+    const Index perm_batch = workers ? std::min(perm_count,
+        (fit_bytes - maxima_bytes - (one_perm_batch - per_column)) / per_column) : 0;
+    Index cores = 1;
+#ifdef _OPENMP
+    if (!n_perm && count) cores = std::min({static_cast<Index>(threads), max_fit_chunk,
+        (fit_bytes - fit_workspace - fit_column_bytes) / per_fit_thread});
+#endif
+    const Index fit_chunk = count ? std::min(max_fit_chunk,
+        (fit_bytes - fit_workspace - cores * per_fit_thread) / fit_column_bytes) : 0;
     const double df = n - rank - 1;
     const Scan scan{genotype, phenotype, grows, prows, columns, positions, basis, quantiles,
-                    fixed_perms, perm_count, perm_batch, df,
+                    fixed_perms, perm_count, perm_batch, fit_chunk, df,
                     Rcpp::as<bool>(return_nominal_), is_contiguous(grows), is_contiguous(prows)};
+
+    const arma::mat design(basis.data(), n, rank, false, true);
+    Rcpp::List output(count);
+    if (!n_perm) {
+        for (Index i = 0; i < count; ++i) {
+            Result result;
+            scan.fit(tasks[i], result, static_cast<int>(cores), design);
+            output[i] = to_r(result, df);
+        }
+        return output;
+    }
 
     struct Slot {
         Result result;
         Index index = 0;
+        bool pending = false;
         bool ready = false;
     };
-    Rcpp::List output(count);
     std::vector<Slot> slots(workers);
     std::exception_ptr error;
     std::mutex mutex;
     std::condition_variable changed;
-    std::atomic<Index> next(0);
     std::atomic<bool> stop(false);
     const auto worker = [&](Index slot_index) {
         Slot& slot = slots[slot_index];
         try {
+            std::unique_lock<std::mutex> lock(mutex);
             while (!stop.load()) {
-                const Index i = next.fetch_add(1);
-                if (i >= count) break;
-                scan.run(tasks[i], slot.result, stop);
-                std::unique_lock<std::mutex> lock(mutex);
-                slot.index = i;
+                changed.wait(lock, [&] { return slot.pending || stop.load(); });
+                if (stop.load()) return;
+                lock.unlock();
+                scan.permute(tasks[slot.index], slot.result, stop);
+                lock.lock();
+                slot.pending = false;
                 slot.ready = true;
                 changed.notify_all();
-                changed.wait(lock, [&] { return !slot.ready || stop.load(); });
             }
         } catch (...) {
             std::lock_guard<std::mutex> lock(mutex);
@@ -523,36 +635,50 @@ extern "C" SEXP bigqtl_scan(
     Rcpp::checkUserInterrupt();
     std::vector<std::thread> pool;
     pool.reserve(workers);
-    try {
-        for (Index slot = 0; slot < workers; ++slot) pool.emplace_back(worker, slot);
-        for (Index i = 0; i < count;) {
-            Rcpp::checkUserInterrupt();
-            std::unique_lock<std::mutex> lock(mutex);
-            if (error) std::rethrow_exception(error);
-            const auto ready = std::find_if(slots.begin(), slots.end(),
-                                            [](const Slot& slot) { return slot.ready; });
-            if (ready == slots.end()) {
-                changed.wait_for(lock, std::chrono::milliseconds(100));
-                continue;
-            }
-            lock.unlock();
-            output[ready->index] = to_r(ready->result, df);
-            lock.lock();
-            ready->result = Result{};
-            ready->ready = false;
-            changed.notify_all();
-            ++i;
-        }
-    } catch (...) {
+    const auto join = [&] {
         {
             std::lock_guard<std::mutex> lock(mutex);
             stop.store(true);
             changed.notify_all();
         }
         for (auto& thread : pool) thread.join();
+    };
+    try {
+        for (Index slot = 0; slot < workers; ++slot) pool.emplace_back(worker, slot);
+        Index next = 0, finished = 0;
+        while (finished < count) {
+            Rcpp::checkUserInterrupt();
+            std::unique_lock<std::mutex> lock(mutex);
+            if (error) std::rethrow_exception(error);
+            const auto ready = std::find_if(slots.begin(), slots.end(),
+                                            [](const Slot& slot) { return slot.ready; });
+            if (ready != slots.end()) {
+                lock.unlock();
+                output[ready->index] = to_r(ready->result, df);
+                lock.lock();
+                ready->result = Result{};
+                ready->ready = false;
+                ++finished;
+                continue;
+            }
+            const auto idle = std::find_if(slots.begin(), slots.end(),
+                                            [](const Slot& slot) { return !slot.pending; });
+            if (next < count && idle != slots.end()) {
+                lock.unlock();
+                scan.fit(tasks[next], idle->result, 1, design);
+                lock.lock();
+                idle->index = next++;
+                idle->pending = true;
+                changed.notify_all();
+                continue;
+            }
+            changed.wait_for(lock, std::chrono::milliseconds(100));
+        }
+    } catch (...) {
+        join();
         throw;
     }
-    for (auto& thread : pool) thread.join();
+    join();
     Rcpp::checkUserInterrupt();
 
     return output;
