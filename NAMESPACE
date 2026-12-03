@@ -9,6 +9,7 @@ export(count_eigenvalues)
 export(eigenMT_batch)
 export(eigenMT_correct)
 export(eigenMT_gene)
+export(fastqtl_cis)
 export(get_cis_snps)
 export(get_pheno_indices)
 export(get_snp_indices)
@@ -17,6 +18,11 @@ export(marginalQTL)
 export(rint)
 export(run_conditional_qtl)
 export(test_snps_with_indices)
-importFrom(stats,p.adjust)
-importFrom(stats,qnorm)
+importFrom(Rcpp,evalCpp)
+importFrom(stats,
+  cov2cor,
+  p.adjust,
+  qnorm
+)
 importFrom(utils,head)
+useDynLib(bigQTL, .registration = TRUE)

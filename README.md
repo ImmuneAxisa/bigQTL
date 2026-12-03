@@ -23,7 +23,7 @@ Table of contents
 
 Features
 - Conditional QTL analysis
-  - bigQTL(): all-in-one wrapper with automatic PC computation
+  - bigQTL(): all-in-one wrapper with opt-in PC computation
   - run_conditional_qtl(): stepwise conditioning and all-but-one conditioning
   - process_pheno(), run_stepwise(), run_allbutone()
 - eigenMT multiple-testing correction
@@ -109,7 +109,7 @@ bp <- bigPheno(expr_mat, rowData = my_rowdata)
 pcs <- compute_geno_pcs(bigsnp, n_pcs = 10, ncores = 4)
 ```
 
-3) Run all-in-one QTL analysis (computes PCs automatically)
+3) Run all-in-one QTL analysis (PC computation is explicitly requested)
 ```r
 res <- bigQTL(
   bigpheno    = bp,
@@ -142,6 +142,66 @@ res <- run_conditional_qtl(
 eigenMT_batch(bigsnp, pheno_coord = pheno_coord_df, ind.row = ind_row, ncores = 4)
 ```
 
+# Native FastQTL-compatible scans
+
+The native engine reads phenotype and genotype FBMs directly. C++ workers own
+the phenotype scan within each bounded batch. Supply precomputed covariates in
+a matrix or data frame with sample IDs as row names. Automatic PCs default to
+zero and phenotype rank normalization defaults to `FALSE` across the public
+wrappers. To reproduce earlier preprocessing defaults, request
+`n_pheno_pcs = 5, n_geno_pcs = 5, do_rint = TRUE`.
+
+```r
+fit <- fastqtl_cis(
+  bigpheno = bp, bigsnp = bigsnp, pheno_coord = pheno_coord,
+  design = design_matrix,
+  mode = "permutation", n_perm = 1000, seed = 42,
+  threads = 4, output_dir = "results/native"
+)
+fit$lead  # nominal, empirical and beta-adjusted p-values, Storey q-values
+
+# Test exactly the caller's custom inclusive intervals.
+nominal <- fastqtl_cis(
+  bp, bigsnp, custom_intervals, design = design_matrix,
+  cis_window = 0, mode = "nominal", output_dir = "results/nominal"
+)
+```
+
+Coordinates use the same assembly and base numbering as the genotype map.
+Each interval includes both endpoints and is extended on each side by
+`cis_window`. Construct TSS points or strand-dependent intervals beforehand.
+`bigPheno(existing_fbm, rowData, colData)` wraps an existing phenotype FBM.
+
+The wrappers also accept `engine = "fastqtl"` and
+`fastqtl_args = list(mode = "permutation", n_perm = 1000)`.
+The native conditional protocol is selected explicitly through
+`conditional_rounds`, and performs successive phenotype residualization.
+Existing stepwise and all-but-one flags apply to the legacy engine.
+Each conditional round corrects across the eligible phenotype family.
+Storey q-values use a smoothed pi0 estimate, falling back to pi0 = 1 when
+the estimate is invalid. The nominal table's `fdr` column is per-phenotype BH.
+
+Permutation mode returns lead rows by default. Set `return_nominal = TRUE`
+for all SNP rows. With `output_dir`, nominal rows stream to Parquet and
+`fit$nominal` is an Arrow dataset. Completed batches resume on a subsequent
+identical call. Input file paths, sizes, modification times, metadata, covariate
+basis and scan options must match the saved manifest. Keep input FBMs immutable
+during a scan. A file lock excludes concurrent writers.
+
+`block_bytes` bounds worker scratch. Results and the immutable covariate basis
+also consume memory. In-memory nominal results grow with the number of tested
+pairs. Output batches are sized by estimated result rows, with a single
+phenotype as the smallest unit.
+
+The implementation follows FastQTL's effective-DF and beta-fit method using
+independently written code. It uses double precision and deterministic streams
+keyed by phenotype ID. Equal seeds in the original executable and this engine
+produce different permutation sequences. `fixed_permutations` supports paired
+numerical checks. Missing dosages are mean-imputed per variant, infinite dosages invalidate that variant, and nonfinite
+phenotypes receive an explicit status. Exact correlation ties select the
+nearest interval, then input order. See the [benchmark harness](benchmarks/README.md)
+for the pinned tensorQTL sample and reference comparisons.
+
 # Notes
 
 Output format
@@ -158,7 +218,7 @@ Conventions & best practices
 - Parallelism:
   - ncores: parallelism for inner loops (SNP-level operations)
   - ncores_phenos: parallelism across phenotypes (useful for multi-core servers)
-- RINT (rank inverse normal transform): default do_rint = TRUE. Keeps phenotypes well-behaved across phenotypes.
+- RINT (rank inverse normal transform): default do_rint = FALSE. Keeps phenotypes well-behaved across phenotypes.
 - eigenMT: uses Ledoit–Wolf shrinkage estimator for stable correlation estimates when sample size is limited compared to number of SNPs.
 
 Vignettes & validation

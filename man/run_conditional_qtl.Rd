@@ -14,12 +14,14 @@ run_conditional_qtl(
   pval_threshold = 0.001,
   max_steps = 5,
   do_allbutone = TRUE,
-  do_rint = TRUE,
+  do_rint = FALSE,
   min_snps = 20,
   ncores = 1,
   ncores_phenos = 1,
   output_dir = "./qtl_results",
-  verbose = FALSE
+  verbose = FALSE,
+  engine = c("legacy", "fastqtl"),
+  fastqtl_args = list()
 )
 }
 \arguments{
@@ -41,7 +43,7 @@ run_conditional_qtl(
 
 \item{do_allbutone}{Logical; perform all-but-one conditioning (default TRUE)}
 
-\item{do_rint}{Logical; apply RINT transformation to each phenotype (default TRUE)}
+\item{do_rint}{Logical; apply RINT transformation to each phenotype (default FALSE)}
 
 \item{min_snps}{Minimum number of cis-SNPs required to run the QTL analysis
 for a phenotype; phenotypes with fewer SNPs are skipped with a warning
@@ -55,10 +57,18 @@ for a phenotype; phenotypes with fewer SNPs are skipped with a warning
 
 \item{verbose}{Logical; print per-phenotype progress messages (default FALSE).
 Abnormal events (e.g. sd=0, no cis-SNPs) are always emitted as warnings.}
+
+\item{engine}{Select the legacy regression workflow or the native FastQTL
+cis engine. Legacy conditioning flags apply to the legacy workflow.}
+
+\item{fastqtl_args}{Named arguments for \code{fastqtl_cis()} overriding inherited
+settings. Select permutation discovery and successive phenotype
+residualization with \code{mode} and \code{conditional_rounds}, respectively.}
 }
 \value{
 List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
-stepwise_dir, allbutone_dir
+stepwise_dir, allbutone_dir for the legacy engine, or the result of
+\code{fastqtl_cis()} for the native engine.
 }
 \description{
 Performs conditional cis-QTL analysis using stepwise conditioning and

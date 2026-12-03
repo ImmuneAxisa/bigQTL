@@ -7,7 +7,7 @@
 bigPheno(matrix, rowData = NULL, colData = NULL)
 }
 \arguments{
-\item{matrix}{Numeric matrix with samples on rows and phenotypes on columns}
+\item{matrix}{Numeric matrix or existing bigstatsr FBM with samples on rows and phenotypes on columns. An existing FBM is used directly.}
 
 \item{rowData}{data.frame with sample metadata. If NULL, uses rownames to create sample_name column}
 

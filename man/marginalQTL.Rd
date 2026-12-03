@@ -10,12 +10,14 @@ marginalQTL(
   pheno_coord,
   design_base,
   cis_window = 1e+06,
-  do_rint = TRUE,
+  do_rint = FALSE,
   min_snps = 20,
   ncores = 1,
   ncores_phenos = 1,
   output_dir = "./qtl_results",
-  verbose = FALSE
+  verbose = FALSE,
+  engine = c("legacy", "fastqtl"),
+  fastqtl_args = list()
 )
 }
 \arguments{
@@ -29,7 +31,7 @@ marginalQTL(
 
 \item{cis_window}{Padding around phenotype coordinates (default 1e6)}
 
-\item{do_rint}{Logical; apply RINT transformation to each phenotype (default TRUE)}
+\item{do_rint}{Logical; apply RINT transformation to each phenotype (default FALSE)}
 
 \item{min_snps}{Minimum number of cis-SNPs required to run the QTL analysis
 for a phenotype (default 20)}
@@ -41,10 +43,16 @@ for a phenotype (default 20)}
 \item{output_dir}{Directory for Parquet output (default "./qtl_results")}
 
 \item{verbose}{Logical; print per-phenotype progress messages (default FALSE)}
+
+\item{engine}{Select the legacy regression workflow or the native FastQTL cis
+engine.}
+
+\item{fastqtl_args}{Named arguments for \code{fastqtl_cis()} overriding inherited
+settings.}
 }
 \value{
-List with elements: stepwise (Arrow dataset), allbutone (NULL),
-stepwise_dir, allbutone_dir
+List with elements stepwise (Arrow dataset), allbutone (NULL),
+stepwise_dir, allbutone_dir for legacy, or the result of \code{fastqtl_cis()}.
 }
 \description{
 A convenience wrapper around \code{run_conditional_qtl()} that disables

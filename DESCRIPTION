@@ -6,18 +6,25 @@ Authors@R:
 Description: Performs conditional cis-QTL analysis (stepwise conditioning 
     and all-but-one) using file-backed genotype and phenotype matrices from 
     the bigstatsr/bigsnpr ecosystem. Includes eigenMT multiple testing 
-    correction and data preparation utilities (genotype PCA, phenotype PCA, 
-    RINT transformation).
+    correction and data preparation utilities (genotype PCA, phenotype PCA,
+    RINT transformation). An optional native engine performs nominal and
+    permutation-based cis-QTL mapping directly on file-backed matrices.
 License: CC BY 4.0
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.3.2
 Imports:
     bigstatsr,
     bigsnpr,
     parallel,
     arrow,
+    filelock,
+    Rcpp,
     stats
+LinkingTo:
+    Rcpp,
+    bigstatsr,
+    rmio
+SystemRequirements: C++17
 Suggests:
     testthat (>= 3.0.0),
     nlshrink,
@@ -25,3 +32,4 @@ Suggests:
     knitr,
     rmarkdown
 Config/testthat/edition: 3
+Config/roxygen2/version: 8.1.0

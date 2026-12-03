@@ -9,8 +9,8 @@ bigQTL(
   bigsnp,
   pheno_coord,
   design_base,
-  n_pheno_pcs = 5,
-  n_geno_pcs = 5,
+  n_pheno_pcs = 0,
+  n_geno_pcs = 0,
   exclude_pheno_names = NULL,
   ...
 )
@@ -25,10 +25,10 @@ bigQTL(
 \item{design_base}{Data frame with covariates; row names = sample IDs}
 
 \item{n_pheno_pcs}{Number of phenotype PCs to compute and add as covariates
-(default 5)}
+(default 0)}
 
 \item{n_geno_pcs}{Number of genotype PCs to compute and add as covariates
-(default 5)}
+(default 0)}
 
 \item{exclude_pheno_names}{Character vector of phenotype names to exclude
 from phenotype PCA (e.g. sex-chromosome phenotypes). Default NULL.}
@@ -40,8 +40,7 @@ List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
 stepwise_dir, allbutone_dir
 }
 \description{
-A convenience wrapper around \code{run_conditional_qtl()} that first
-computes phenotype PCs and genotype PCs using the package helper
-functions, appends them to \code{design_base}, and then runs the full
-conditional QTL analysis.
+A convenience wrapper around \code{run_conditional_qtl()} that optionally
+computes phenotype and genotype PCs and appends them to
+\code{design_base} before the scan.
 }

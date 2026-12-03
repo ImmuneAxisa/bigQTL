@@ -66,3 +66,10 @@ test_that("bigPheno errors when colData lacks pheno_name column", {
   expect_error(bigPheno(m, colData = bad_colData), "pheno_name")
 })
 
+test_that("bigPheno retains an existing file-backed matrix", {
+  fbm <- bigstatsr::FBM(3, 2, init = 0)
+  bp <- bigPheno(fbm)
+  expect_identical(bp$pheno, fbm)
+  expect_equal(bp$rowData$sample_name, paste0("sample_", 1:3))
+  expect_equal(bp$colData$pheno_name, paste0("pheno_", 1:2))
+})

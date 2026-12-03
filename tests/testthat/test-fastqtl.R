@@ -1,0 +1,317 @@
+make_fastqtl_fixture <- function(coded = FALSE) {
+  set.seed(140)
+  n <- 80L
+  ids <- paste0("s", seq_len(n))
+  samples <- sample(seq_len(n), n - 6L)
+  geno_order <- sample.int(n)
+  pheno_order <- sample.int(n)
+  dosage <- matrix(sample(0:4, n * 15L, replace = TRUE) / 2, nrow = n)
+  covariate <- rnorm(n)
+  dosage[, 2L] <- ifelse(runif(n) < 0.65, dosage[, 1L], dosage[, 2L])
+  expression <- cbind(
+    a = 1.4 * dosage[, 1L] - 0.9 * dosage[, 2L] + covariate + rnorm(n, sd = 0.09),
+    b = -0.25 * dosage[, 4L] - covariate + rnorm(n, sd = 0.8),
+    empty = rnorm(n)
+  )
+  rownames(expression) <- ids
+  g <- dosage[geno_order, ]
+  if (coded) {
+    code <- rep(NA_real_, 256L)
+    raw_codes <- c(200L, 19L, 17L, 98L, 33L)
+    code[raw_codes + 1L] <- (0:4) / 2
+    fbm <- bigstatsr::FBM.code256(n, ncol(dosage), code = code)
+    fbm[,] <- matrix(as.raw(raw_codes[1 + 2 * g]), nrow = n)
+  } else {
+    fbm <- bigstatsr::as_FBM(g)
+  }
+
+  list(
+    bigpheno = bigPheno(expression[pheno_order, ]),
+    bigsnp = list(
+      genotypes = fbm,
+      fam = data.frame(sample.ID = ids[geno_order]),
+      map = data.frame(
+        chromosome = c(rep("1", 14L), "2"),
+        physical.pos = c(110, 97, 90, 112, 111, 89, 92:96, 101:103, 100),
+        marker.ID = paste0("rs", seq_len(15L))
+      )
+    ),
+    pheno_coord = data.frame(
+      pheno_name = c("b", "empty", "a"),
+      chromosome = c("1", "3", "1"),
+      start = c(80, 100, 100),
+      end = c(102, 110, 122),
+      strand = c("-", "+", "+")
+    ),
+    design = matrix(covariate[samples], ncol = 1L, dimnames = list(ids[samples], "covariate")),
+    dosage = dosage[samples, ],
+    expression = expression[samples, ]
+  )
+}
+
+run_fastqtl_fixture <- function(fixture, ...) {
+  fastqtl_cis(
+    fixture$bigpheno, fixture$bigsnp, fixture$pheno_coord, fixture$design,
+    cis_window = 10, ...
+  )
+}
+
+test_that("native nominal results agree with lm across independent FBM row maps", {
+  d <- make_fastqtl_fixture()
+  result <- run_fastqtl_fixture(d)
+  expected <- list(
+    a = c(1:5, 7:14),
+    b = 1:14
+  )
+
+  for (pheno in names(expected)) {
+    out <- result$nominal[result$nominal$pheno == pheno, ]
+    expect_setequal(out$snp, paste0("rs", expected[[pheno]]))
+    for (j in expected[[pheno]]) {
+      fit <- lm(d$expression[, pheno] ~ d$dosage[, j] + d$design[, 1L])
+      coef <- summary(fit)$coefficients[2L, ]
+      actual <- out[out$snp == paste0("rs", j), ]
+      expect_equal(actual$beta, unname(coef[1L]), tolerance = 1e-10)
+      expect_equal(actual$se, unname(coef[2L]), tolerance = 1e-10)
+      expect_equal(actual$t_stat, unname(coef[3L]), tolerance = 1e-10)
+      expect_equal(-log10(actual$pvalue), -log10(unname(coef[4L])), tolerance = 1e-8)
+    }
+  }
+
+  expect_false("empty" %in% result$nominal$pheno)
+  expect_equal(result$lead$n_cis[result$lead$pheno == "empty"], 0)
+})
+
+test_that("native cis scans decode arbitrary code256 dosages", {
+  ordinary <- run_fastqtl_fixture(make_fastqtl_fixture())
+  coded <- run_fastqtl_fixture(make_fastqtl_fixture(coded = TRUE))
+  expect_equal(coded$nominal, ordinary$nominal)
+  expect_equal(coded$lead, ordinary$lead)
+})
+
+test_that("public wrappers expose the opt-in FastQTL engine", {
+  d <- make_fastqtl_fixture()
+  expected <- run_fastqtl_fixture(d)
+  args <- list(bigpheno = d$bigpheno, bigsnp = d$bigsnp, pheno_coord = d$pheno_coord,
+               design_base = d$design, cis_window = 10, output_dir = NULL,
+               engine = "fastqtl", fastqtl_args = list(min_snps = 1L))
+  for (wrapper in list(bigQTL, marginalQTL, run_conditional_qtl)) {
+    expect_equal(do.call(wrapper, args), expected)
+  }
+})
+
+test_that("exact intervals include both endpoints and handle nonfinite values", {
+  d <- make_fastqtl_fixture()
+  d$pheno_coord <- data.frame(pheno_name = c("a", "b"), chromosome = "1",
+                             start = 90, end = 92)
+  geno_rows <- match(rownames(d$design), d$bigsnp$fam$sample.ID)
+  pheno_rows <- match(rownames(d$design), d$bigpheno$rowData$sample_name)
+  d$bigsnp$genotypes[geno_rows[1], 3] <- NA_real_
+  d$bigsnp$genotypes[geno_rows, 7] <- NA_real_
+  d$bigpheno$pheno[pheno_rows[1], 2] <- NA_real_
+  result <- fastqtl_cis(d$bigpheno, d$bigsnp, d$pheno_coord, d$design, cis_window = 0)
+  expect_identical(result$nominal$snp, c("rs3", "rs7"))
+  expect_true(is.na(result$nominal$pvalue[2]))
+  expect_equal(result$lead$n_cis, c(2L, 2L))
+  expect_equal(result$lead$n_tested, c(1L, 0L))
+  expect_identical(result$lead$status[2], "missing_phenotype")
+
+  dosage <- d$dosage[, 3]
+  dosage[1] <- mean(dosage[-1])
+  fit <- lm(d$expression[, "a"] ~ dosage + d$design[, 1])
+  expect_equal(result$nominal$beta[1], unname(coef(fit)[2]))
+})
+
+test_that("fixed permutations preserve genotype LD and account for covariates", {
+  d <- make_fastqtl_fixture()
+  set.seed(100)
+  n <- nrow(d$design)
+  permutations <- replicate(80L, sample.int(n))
+  result <- run_fastqtl_fixture(d, mode = "permutation", fixed_permutations = permutations)
+
+  for (pheno in c("a", "b")) {
+    coords <- d$pheno_coord[d$pheno_coord$pheno_name == pheno, ]
+    cis <- which(d$bigsnp$map$chromosome == coords$chromosome &
+                   d$bigsnp$map$physical.pos >= coords$start - 10 &
+                   d$bigsnp$map$physical.pos <= coords$end + 10)
+    cov_qr <- qr(cbind(1, d$design))
+    x <- qr.resid(cov_qr, d$dosage[, cis])
+    y <- d$expression[, pheno]
+    observed <- max(abs(cor(x, qr.resid(cov_qr, y))))
+    maxima <- apply(permutations, 2L, function(index) {
+      max(abs(cor(x, qr.resid(cov_qr, y[index]))))
+    })
+    lead <- result$lead[result$lead$pheno == pheno, ]
+    expect_equal(lead$p_empirical, (1 + sum(maxima >= observed)) / (1 + length(maxima)))
+    expect_true(is.finite(lead$p_beta) && lead$p_beta >= 0 && lead$p_beta <= 1)
+  }
+})
+
+test_that("permutation results are stable under worker and phenotype order changes", {
+  d <- make_fastqtl_fixture()
+  one <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L)
+  d$pheno_coord <- d$pheno_coord[rev(seq_len(nrow(d$pheno_coord))), ]
+  two <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L, threads = 2L)
+  sort_leads <- function(out) {
+    lead <- out$lead[order(out$lead$round, out$lead$pheno), ]
+    rownames(lead) <- NULL
+    lead
+  }
+  expect_identical(sort_leads(one), sort_leads(two))
+  bounded <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L,
+                                 threads = 2L, block_bytes = 5000)
+  expect_identical(sort_leads(one), sort_leads(bounded))
+  expect_error(run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L,
+                                   block_bytes = 1), "block_bytes is too small")
+})
+
+test_that("conditioning on the first discovered dosage exposes a second signal", {
+  d <- make_fastqtl_fixture()
+  d$pheno_coord <- d$pheno_coord[d$pheno_coord$pheno_name == "a", ]
+  result <- run_fastqtl_fixture(
+    d, mode = "permutation", n_perm = 100L, seed = 14L,
+    conditional_rounds = 2L, q_threshold = 1
+  )
+  expect_equal(as.character(head(result$lead$snp, 2L)), c("rs1", "rs2"))
+  expect_equal(diff(head(result$lead$round, 2L)), 1)
+})
+
+test_that("resumed Parquet output agrees with in-memory scans across batches and rounds", {
+  d <- make_fastqtl_fixture()
+  path <- tempfile()
+  on.exit(unlink(path, recursive = TRUE))
+  run <- function(path = NULL) {
+    run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L,
+                        conditional_rounds = 1L, q_threshold = 1,
+                        return_nominal = TRUE, batch_size = 1L, output_dir = path)
+  }
+  expected <- run()
+  first <- run(path)
+  resumed <- run(path)
+  expect_equal(first$lead, expected$lead)
+  expect_equal(resumed$lead, expected$lead)
+  expect_equal(as.data.frame(as.data.frame(resumed$nominal)), expected$nominal,
+               ignore_attr = "row.names")
+})
+
+test_that("the pinned FastQTL CLI matches the FBM calculation on the same dosages", {
+  executable <- Sys.getenv("FASTQTL_BIN")
+  skip_if(!nzchar(executable), "set FASTQTL_BIN to the pinned FastQTL v2.184_gtex executable")
+  bgzip <- Sys.getenv("BGZIP", unset = Sys.which("bgzip"))
+  tabix <- Sys.getenv("TABIX", unset = Sys.which("tabix"))
+  skip_if(!nzchar(bgzip) || !nzchar(tabix), "set BGZIP and TABIX for the CLI fixture")
+
+  run_cli <- function(command, args, stdout = TRUE) {
+    output <- system2(command, args, stdout = stdout, stderr = TRUE)
+    if (!is.null(attr(output, "status"))) stop(paste(output, collapse = "\n"))
+    output
+  }
+
+  d <- make_fastqtl_fixture(coded = TRUE)
+  d$pheno_coord <- d$pheno_coord[d$pheno_coord$pheno_name != "empty", ]
+  # Keep the CLI phenotype order explicit so its global RNG consumes the same
+  # draws as the index generator below.
+  d$pheno_coord <- d$pheno_coord[match(c("a", "b"), d$pheno_coord$pheno_name), ]
+  tss <- with(d$pheno_coord, ifelse(strand == "-", end, start))
+  d$pheno_coord$start <- d$pheno_coord$end <- tss
+  work <- tempfile("fastqtl-reference-")
+  dir.create(work)
+  on.exit(unlink(work, recursive = TRUE), add = TRUE)
+  vcf <- file.path(work, "fixture.vcf")
+  bed <- file.path(work, "fixture.bed")
+  cov <- file.path(work, "fixture.cov")
+  nom <- file.path(work, "nominal.tsv")
+  perm <- file.path(work, "permutation.tsv")
+  log <- file.path(work, "fastqtl.log")
+  ids <- rownames(d$design)
+  tab <- function(fields) paste(fields, collapse = "\t")
+  map <- d$bigsnp$map
+  variant_order <- order(map$chromosome, map$physical.pos)
+  number <- function(x) formatC(x, digits = 16L, format = "f")
+  writeLines(c(
+    "##fileformat=VCFv4.2",
+    '##FORMAT=<ID=DS,Number=1,Type=Float,Description="Alternate allele dosage">',
+    tab(c("#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", ids)),
+    vapply(variant_order, function(j) {
+      tab(c(map$chromosome[j], map$physical.pos[j], map$marker.ID[j],
+            "A", "G", ".", "PASS", ".", "DS", d$dosage[, j]))
+    }, character(1))
+  ), vcf)
+  writeLines(c(
+    tab(c("#Chr", "start", "end", "TargetID", ids)),
+    vapply(seq_len(nrow(d$pheno_coord)), function(j) {
+      coord <- d$pheno_coord[j, ]
+      tss <- if (coord$strand == "-") coord$end else coord$start
+      tab(c(coord$chromosome, tss - 1L, tss, coord$pheno_name,
+            number(d$expression[, coord$pheno_name])))
+    }, character(1))
+  ), bed)
+  writeLines(c(tab(c("id", ids)), tab(c("covariate", number(d$design[, 1L])))), cov)
+  run_cli(bgzip, shQuote(vcf))
+  run_cli(bgzip, shQuote(bed))
+  run_cli(tabix, c("-p", "vcf", shQuote(paste0(vcf, ".gz"))))
+  run_cli(tabix, c("-p", "bed", shQuote(paste0(bed, ".gz"))))
+  args <- c("--vcf", shQuote(paste0(vcf, ".gz")), "--bed", shQuote(paste0(bed, ".gz")),
+            "--cov", shQuote(cov), "--window", "10", "--log", shQuote(log),
+            "--region", "1:80-120", "--seed", "71")
+  run_cli(executable, c(args, "--out", shQuote(nom)))
+  ref <- read.table(nom, col.names = c(
+    "pheno", "snp", "distance", "ma_samples", "ma_count", "maf", "p", "beta", "se"
+  ))
+  result <- run_fastqtl_fixture(d)$nominal
+  ref_key <- paste(ref$pheno, ref$snp)
+  key <- paste(result$pheno, result$snp)
+  expect_setequal(key, ref_key)
+  ref <- ref[match(key, ref_key), ]
+  expect_true(all(abs(ref$beta - result$beta) <= 1e-6 + 1e-5 * abs(ref$beta)))
+  expect_true(all(abs(ref$se - result$se) <= 1e-6 + 1e-5 * abs(ref$se)))
+  expect_lt(max(abs(log10(ref$p) - log10(result$pvalue))), 1e-3)
+
+  compiler <- Sys.which("g++")
+  if (!nzchar(compiler) || Sys.info()[["sysname"]] != "Linux") return(invisible(NULL))
+  source <- file.path(work, "shuffle.cpp")
+  shuffle <- file.path(work, "shuffle")
+  n_perm <- 300L
+  # A separate executable reproduces the pinned Linux CLI's std::random_shuffle
+  # for a frozen seed. The production engine uses its own per-phenotype RNG.
+  writeLines(c(
+    "#include <algorithm>",
+    "#include <cstdlib>",
+    "#include <iostream>",
+    "#include <numeric>",
+    "#include <vector>",
+    "int main(int argc, char **argv) {",
+    "  if (argc != 3) return 1;",
+    "  std::vector<int> index(std::atoi(argv[1]));",
+    "  std::srand(71);",
+    "  for (int p = 0; p < std::atoi(argv[2]); ++p) {",
+    "    std::iota(index.begin(), index.end(), 1);",
+    "    std::random_shuffle(index.begin(), index.end());",
+    "    for (int j : index) std::cout << j << ' ';",
+    "    std::cout << '\\n';",
+    "  }",
+    "}"
+  ), source)
+  run_cli(compiler, c("-std=c++11", shQuote(source), "-o", shQuote(shuffle)))
+  values <- run_cli(shuffle, c(length(ids), n_perm * nrow(d$pheno_coord)))
+  indices <- matrix(scan(text = values, quiet = TRUE, what = integer()), nrow = length(ids))
+  run_cli(executable, c(args, "--permute", n_perm, "--out", shQuote(perm)))
+  ref <- read.table(perm, col.names = c(
+    "pheno", "n_cis", "shape1", "shape2", "df", "p_df", "snp", "distance",
+    "ma_samples", "ma_count", "maf", "ref_factor", "p", "beta", "se",
+    "p_empirical", "p_beta"
+  ))
+  for (j in seq_len(nrow(ref))) {
+    phenotype <- ref$pheno[j]
+    fixture <- d
+    fixture$pheno_coord <- d$pheno_coord[d$pheno_coord$pheno_name == phenotype, ]
+    columns <- seq_len(n_perm) + (j - 1L) * n_perm
+    lead <- run_fastqtl_fixture(
+      fixture, mode = "permutation", fixed_permutations = indices[, columns]
+    )$lead
+    expect_equal(lead$snp, ref$snp[j])
+    expect_equal(lead$n_cis, ref$n_cis[j])
+    expect_lt(abs(lead$p_empirical - ref$p_empirical[j]), 1e-6)
+    expect_lt(abs(log10(lead$p_beta) - log10(ref$p_beta[j])), 0.02)
+  }
+})
