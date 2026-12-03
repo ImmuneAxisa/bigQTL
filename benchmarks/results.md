@@ -1,0 +1,48 @@
+# GEUVADIS cis benchmark results
+
+The benchmark uses the public tensorQTL GEUVADIS example at commit `0c4db65a0cdc47f3b824ae530b89d270ef5e0096`. Both R backends and the reference FastQTL v2.184_gtex use the same 445 samples, 26 covariates, float32 ALT dosages, supplied expression scale, and inclusive ±1 Mb windows. The eight-phenotype panel has 9,047 variants and 61,550 cis pairs. The all-chr18 workload has 301 phenotypes, 337,133 variants, and 2,927,819 cis pairs. [Reproduction commands](README.md)
+
+The measurements use a Linux x86-64 cloud VM on an AMD EPYC 9V74 host with a two-CPU quota, an 8 GiB cgroup memory limit, and overlay storage. R 4.5.3 uses OpenBLAS 0.3.34, and bigQTL was built with GCC 16.2.0. Each method uses one analysis worker and one BLAS thread. Timed repeats follow a warm-up and report elapsed wall time. The two benchmark workloads ran concurrently, which can add wall-time variation on this VM. VCF/BED preparation and loading the FBMs are separate from the mapping times. The independent-stream FastQTL comparison gates lead identity and cis counts, while the nominal comparisons use pair IDs, beta, standard error, and log-scale p-values.
+
+## Eight chr18 phenotypes
+
+Five timed repeats after one warm-up. The already-cached inputs took 2.34 s to prepare, plus 1.18 s for the optional FastQTL export and indexing. FBM setup took 1.40 s. Output sizes include files created by each method, including logs or metadata where applicable. Permutation throughput counts cis pairs per second at 1,000 shuffles per phenotype. [Run manifest](geuvadis-8-run.json)
+
+| Method | Median s | Range s | Phenotypes/s | Cis pairs/s | Output MiB |
+|---|---:|---:|---:|---:|---:|
+| Current nominal, memory | 0.67 | 0.62–0.80 | 11.89 | 91,456 | 0.000 |
+| Current nominal, Parquet | 0.77 | 0.66–0.96 | 10.38 | 79,831 | 2.414 |
+| Native nominal, batched, memory | 1.14 | 1.10–1.16 | 7.04 | 54,181 | 0.000 |
+| Native nominal, one phenotype per call, memory | 1.14 | 1.06–1.23 | 7.01 | 53,944 | 0.000 |
+| Native nominal, Parquet | 1.23 | 1.14–1.30 | 6.53 | 50,204 | 3.123 |
+| FastQTL nominal, TSV | 1.16 | 1.00–1.27 | 6.87 | 52,878 | 5.416 |
+| Native permutation, memory | 25.91 | 25.45–26.68 | 0.31 | 2,375 | 0.000 |
+| Native permutation, Parquet | 25.92 | 25.67–26.15 | 0.31 | 2,374 | 0.202 |
+| FastQTL permutation, TSV | 30.64 | 27.09–31.69 | 0.26 | 2,009 | 0.004 |
+
+All nominal comparators matched 61,550 of 61,550 pairs. The largest differences against FastQTL were 5.24 × 10⁻⁷ in beta, 5.01 × 10⁻⁷ in standard error, and 2.18 × 10⁻⁶ in log10 p. Against current bigQTL, the largest log10 p difference was 2.35 × 10⁻¹³. Native batched, unbatched, and Parquet nominal results agreed exactly on the compared fields.
+
+FastQTL and native bigQTL agreed on all eight permutation leads and cis counts. The largest absolute difference in lead log10 nominal p was 6.19 × 10⁻⁷. The empirical p-values differed by at most one exceedance, allowing for CLI rounding. The largest absolute difference in log10 beta-adjusted p was 0.449 with independent permutation streams.
+
+Native nominal Parquet took 1.59× as long as current bigQTL on this panel. Native permutation memory throughput was 1.18× FastQTL CLI throughput, with mapping wall times of 25.91 s and 30.64 s respectively.
+
+Separate fresh-process profiles sampled peak process-tree RSS of 319 MiB for current bigQTL nominal Parquet, 334 MiB for native nominal Parquet, and 231 MiB for the nominal CLI harness. The permutation profiles each peaked at 231 MiB for native in-memory and the CLI harness. These measurements include startup and FBM setup. The CLI profiles include the R controller as well as FastQTL. The sampler counts shared resident pages in each process.
+
+## All 301 chr18 phenotypes
+
+Two timed nominal repeats after one warm-up. Preparing the FBM inputs from the cached files took 29.13 s, and FBM setup in R took 14.41 s. The optional FastQTL export and indexing took 93.44 s. [Run manifest](geuvadis-301-run.json)
+
+| Method | Median s | Range s | Phenotypes/s | Cis pairs/s | Output MiB |
+|---|---:|---:|---:|---:|---:|
+| Current nominal, memory | 31.19 | 29.33–33.06 | 9.68 | 94,194 | 0.000 |
+| Current nominal, Parquet | 37.19 | 33.51–40.88 | 8.17 | 79,497 | 109.484 |
+| Native nominal, batched, memory | 56.42 | 52.98–59.87 | 5.35 | 52,083 | 0.000 |
+| Native nominal, one phenotype per call, memory | 66.51 | 53.77–79.25 | 4.70 | 45,698 | 0.000 |
+| Native nominal, Parquet | 55.55 | 55.33–55.77 | 5.42 | 52,707 | 141.907 |
+| FastQTL nominal, TSV | 39.28 | 36.85–41.72 | 7.69 | 74,820 | 262.071 |
+
+Native nominal Parquet took 1.49× as long as current bigQTL. Batching reduced native in-memory scan time by 15% compared with one phenotype per native call. The native engine fell short of the provisional 2× nominal throughput target on both public-data workloads.
+
+All nominal comparators matched 2,927,819 of 2,927,819 pairs. The largest differences against FastQTL were 5.02 × 10⁻⁶ in beta, 5.09 × 10⁻⁷ in standard error, and 2.70 × 10⁻⁶ in log10 p. Against current bigQTL, the largest log10 p difference was 7.11 × 10⁻¹³. Native batched, unbatched, and Parquet nominal results agreed exactly on the compared fields. The entire harness peaked at 4.67 GiB of sampled process-tree RSS, including output retained for parity checks.
+
+Both timed harness runs wrote all measurements and passed their parity gates. Rscript then exited with a trailing parse error after the script was edited during execution. Independent checks of the emitted tables passed, and the finalized harness ran to exit zero on the eight-phenotype panel with a single timed repeat at 10 permutations. Detailed CPU and Linux I/O counters were enabled for that smoke run.
