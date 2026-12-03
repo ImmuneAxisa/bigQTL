@@ -2,9 +2,61 @@
 
 The benchmark uses the public tensorQTL GEUVADIS example at commit `0c4db65a0cdc47f3b824ae530b89d270ef5e0096`. Both R backends and the reference FastQTL v2.184_gtex use the same 445 samples, 26 covariates, float32 ALT dosages, supplied expression scale, and inclusive ±1 Mb windows. The eight-phenotype panel has 9,047 variants and 61,550 cis pairs. The all-chr18 workload has 301 phenotypes, 337,133 variants, and 2,927,819 cis pairs. [Reproduction commands](README.md)
 
-The measurements use a Linux x86-64 cloud VM on an AMD EPYC 9V74 host with a two-CPU quota, an 8 GiB cgroup memory limit, and overlay storage. R 4.5.3 uses OpenBLAS 0.3.34, and bigQTL was built with GCC 16.2.0. Each method uses one analysis worker and one BLAS thread. Timed repeats follow a warm-up and report elapsed wall time. The two benchmark workloads ran concurrently, which can add wall-time variation on this VM. VCF/BED preparation and loading the FBMs are separate from the mapping times. The independent-stream FastQTL comparison gates lead identity and cis counts, while the nominal comparisons use pair IDs, beta, standard error, and log-scale p-values.
+The measurements use a Linux x86-64 cloud VM on an AMD EPYC 9V74 host with a two-CPU quota, an 8 GiB cgroup memory limit, and overlay storage. R 4.5.3 uses OpenBLAS 0.3.34, and bigQTL was built with GCC 16.2.0. Each method uses one analysis worker and one BLAS thread. Timed repeats follow a warm-up and report elapsed wall time. The initial benchmark workloads ran concurrently, which can add wall-time variation on this VM. The current stock-accessor measurements below ran sequentially. VCF/BED preparation and loading the FBMs are separate from the mapping times. The independent-stream FastQTL comparison gates lead identity and cis counts, while the nominal comparisons use pair IDs, beta, standard error, and log-scale p-values.
 
-## Compiled bigstatsr regression kernel
+## Current nominal scan and SNP-wise permutation reports
+
+The scan now uses bigstatsr's stock FBM and code256 accessors, with the compiled
+`univLinReg5` observed regression. Inputs are required to be finite and pre-imputed.
+Nominal output omits `log_p` and `cor`. Streaming writes the SNP and lead result
+files. Checkpoint, resume, manifest and lock handling have been removed from the
+scan. The benchmark JSON files record reproducibility information only.
+
+The 301-phenotype nominal benchmark covers 445 donors, 26 covariates and
+2,927,819 cis pairs. It ran one warm-up followed by two timed repeats of each
+method in randomized order, sequentially on the shared VM, with one analysis
+worker and one BLAS thread. These are elapsed mapping times, including output
+where requested. [Run records](stock-accessors-nominal.json)
+
+| Method | Median seconds | Range seconds | Output MiB |
+|---|---:|---:|---:|
+| Existing bigQTL nominal, Parquet | 31.177 | 29.791–32.563 | 109.48 |
+| Native nominal, Parquet | 28.674 | 28.312–29.036 | 98.44 |
+| Native nominal, memory | 27.841 | 26.914–28.768 | 0 |
+
+The native Parquet scan took 8.0% less elapsed time, corresponding to 8.7%
+higher throughput. All 2,927,819 pairs matched. The maximum absolute differences
+against existing bigQTL were 3.43 × 10⁻¹³ in beta, 9.09 × 10⁻¹⁴ in standard
+error, and 4.33 × 10⁻¹² in log10 p. Native in-memory and Parquet results agreed
+exactly on the compared fields. Two repeats on a shared VM provide a timing
+estimate, with the ranges reported above.
+
+The eight-phenotype permutation panel produces 61,550 SNP rows containing
+`p_perm` (PLINK 1.9 pointwise EMP1), `p_beta` (the shared FastQTL locus-wide beta
+fit evaluated at each SNP), and `p_emp2` (locus maxT EMP2). The explicit
+fixed-permutation regression oracle checks EMP1 and EMP2, including their tie
+conventions. The same locus beta shapes and effective degrees of freedom are
+used for all SNPs of a phenotype. EMP2 uses the maximum statistic in each
+permutation across the cis SNPs, with that locus as the correction family.
+[PLINK source](https://github.com/chrchang/plink-ng/blob/66bc5af039e03c6a2df93ab518a5f59049125fd9/1.9/plink_assoc.c#L9080-L9116)
+
+With 1,000 permutations, all 61,550 rows had finite permutation p-values and
+EMP2 was at least EMP1 for every row. All eight lead variants and cis counts
+matched the saved FastQTL reference. Native lead beta-adjusted p-values agreed
+with the previous native implementation to a maximum log10 difference of
+1.25 × 10⁻¹². One warm-up and one timed Parquet run completed successfully,
+with the timed run taking 25.624 seconds. This is a validation run with a single
+timed observation. [Run records](snp-permutation-reports.json)
+
+The following rows illustrate the output. [CSV](snp-permutation-example.csv)
+
+| SNP for ENSG00000263006.6 | Nominal p | EMP1 `p_perm` | Locus-beta `p_beta` | EMP2 `p_emp2` |
+|---|---:|---:|---:|---:|
+| chr18_112535_G_A_b38 | 4.05e-44 | 0.000999 | 1.13e-37 | 0.000999 |
+| chr18_111778_G_A_b38 | 0.0009985 | 0.000999 | 0.86324 | 0.86513 |
+| chr18_1060044_C_A_b38 | 0.04994 | 0.05794 | 1 | 1 |
+
+## Earlier compiled-kernel refactor
 
 The current backend invokes the compiled `bigstatsr::univLinReg5` routine for observed regressions. C++ reads phenotype and genotype FBMs directly. Permutation workers reuse the fitted genotype denominators and retain the same locus-wide inference. A regression test disables R-side FBM extraction and runs nominal, permutation and conditional scans successfully.
 

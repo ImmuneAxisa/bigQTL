@@ -1,0 +1,113 @@
+{
+  "manifest": {
+    "tensorqtl_commit": "0c4db65a0cdc47f3b824ae530b89d270ef5e0096",
+    "asset_hashes": {
+      "GEUVADIS.445_samples.GRCh38.20170504.maf01.filtered.nodup.chr18.pgen": "71b72570eb7326ae97084a7b2576cf759e269800001636c5dc51318943465173",
+      "GEUVADIS.445_samples.GRCh38.20170504.maf01.filtered.nodup.chr18.pvar": "98ce39cf8cb71f7d2080d1577315780aaf0d2d4748c9e6a8ccfd9cb642d89ba8",
+      "GEUVADIS.445_samples.GRCh38.20170504.maf01.filtered.nodup.chr18.psam": "e8e757f42399bd7ee7065f365a4b3e7c5134170b71219ad5280331efb3bc14a4",
+      "GEUVADIS.445_samples.expression.bed.gz": "2e05f173907e4ba1e9fa4d5c5ad5389d2852f5aaf0eda72dc5c9d6865a80f562",
+      "GEUVADIS.445_samples.covariates.txt": "9272de9fff68985b34f78fbdb5c4e393ae776949f70d2463b04d8c4bd94a27cf"
+    },
+    "samples": 445,
+    "phenotypes": 8,
+    "variants": 9047,
+    "cis_window": 1000000,
+    "covariates": 26,
+    "mean_imputed_dosages": 0,
+    "asset_fetch_verify_seconds": 1.9632,
+    "pgen_prepare_seconds": 2.3446,
+    "reference_format_index_seconds": 1.1813,
+    "reference": true,
+    "fbm_setup_seconds": 1.472,
+    "nominal_pairs": 61550,
+    "methods": "native_permutation_parquet",
+    "map_dosages": true,
+    "permutations": 1000,
+    "repeats_excluding_warmup": 1,
+    "seed": 123456,
+    "threads": 1,
+    "bigqtl_library_sha256": "1935cb46e0680e6e0a4d8f442b153759c367a4d0019df4b8e1092b65771be9fa",
+    "host": {
+      "sysname": "Linux",
+      "release": "6.18.64",
+      "machine": "x86_64"
+    },
+    "cpu_model": "AMD EPYC 9V74 80-Core Processor",
+    "system_memory": "MemTotal:       10207456 kB",
+    "blas_env": {
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "OMP_NUM_THREADS": "1"
+    },
+    "session": [
+      "R version 4.5.3 (2026-03-11)",
+      "Platform: x86_64-conda-linux-gnu",
+      "Running under: Debian GNU/Linux 13 (trixie)",
+      "",
+      "Matrix products: default",
+      "BLAS/LAPACK: /workspace/work/bigqtl-runtime/flat-env/lib/libopenblasp-r0.3.34.so;  LAPACK version 3.12.0",
+      "",
+      "locale:",
+      " [1] LC_CTYPE=C.UTF-8       LC_NUMERIC=C           LC_TIME=C.UTF-8       ",
+      " [4] LC_COLLATE=C.UTF-8     LC_MONETARY=C.UTF-8    LC_MESSAGES=C.UTF-8   ",
+      " [7] LC_PAPER=C.UTF-8       LC_NAME=C              LC_ADDRESS=C          ",
+      "[10] LC_TELEPHONE=C         LC_MEASUREMENT=C.UTF-8 LC_IDENTIFICATION=C   ",
+      "",
+      "time zone: Europe/Copenhagen",
+      "tzcode source: system (glibc)",
+      "",
+      "attached base packages:",
+      "[1] stats     graphics  grDevices utils     datasets  methods   base     ",
+      "",
+      "loaded via a namespace (and not attached):",
+      " [1] bit_4.6.0          gtable_0.3.6       jsonlite_2.0.0     compiler_4.5.3    ",
+      " [5] tidyselect_1.2.1   Rcpp_1.1.2         bigQTL_0.0.0.9000  parallel_4.5.3    ",
+      " [9] assertthat_0.2.1   bigstatsr_1.6.2    arrow_25.0.1       scales_1.4.0      ",
+      "[13] ggplot2_4.0.4      R6_2.6.1           ff_4.5.3           iterators_1.0.14  ",
+      "[17] tibble_3.3.1       bigparallelr_0.3.2 flock_0.7          bigassertr_0.2.0  ",
+      "[21] pillar_1.11.1      RColorBrewer_1.1-3 rlang_1.3.0        S7_1.0.0          ",
+      "[25] bit64_4.8.6        doParallel_1.0.17  cli_3.6.6          magrittr_2.0.5    ",
+      "[29] ps_1.9.3           digest_0.6.39      foreach_1.5.2      grid_4.5.3        ",
+      "[33] rmio_0.4.0         cowplot_1.2.0      lifecycle_1.0.5    vctrs_0.7.3       ",
+      "[37] glue_1.8.1         farver_2.1.2       codetools_0.2-20   purrr_1.2.2       ",
+      "[41] tools_4.5.3        pkgconfig_2.0.3   "
+    ]
+  },
+  "timings": [
+    {
+      "method": "native_permutation_parquet",
+      "repeat_index": "0",
+      "elapsed_s": "24.943",
+      "cpu_s": "24.909",
+      "linux_read_bytes": "45211648",
+      "linux_write_bytes": "2752512",
+      "phenotypes_per_s": "0.32073126728942",
+      "cis_pairs_per_s": "2467.62618770797",
+      "output_bytes": "2739962",
+      "threads": "1"
+    },
+    {
+      "method": "native_permutation_parquet",
+      "repeat_index": "1",
+      "elapsed_s": "25.624",
+      "cpu_s": "25.62",
+      "linux_read_bytes": "0",
+      "linux_write_bytes": "2744320",
+      "phenotypes_per_s": "0.312207305650952",
+      "cis_pairs_per_s": "2402.04495785201",
+      "output_bytes": "2739962",
+      "threads": "1"
+    }
+  ],
+  "summary": [
+    {
+      "method": "native_permutation_parquet",
+      "median_s": "25.624",
+      "min_s": "25.624",
+      "max_s": "25.624",
+      "median_phenotypes_per_s": "0.312207305650952",
+      "median_cis_pairs_per_s": "2402.04495785201",
+      "output_bytes": "2739962"
+    }
+  ]
+}
