@@ -17,6 +17,7 @@ main <- function() {
   threads <- positive_int("BIGQTL_BENCH_THREADS", "1")
   n_perm <- positive_int("BIGQTL_BENCH_PERMUTATIONS", "1000", 2L)
   nominal_only <- identical(Sys.getenv("BIGQTL_BENCH_NOMINAL_ONLY"), "1")
+  map_dosages <- identical(Sys.getenv("BIGQTL_BENCH_MAP_DOSAGES"), "1")
   seed <- 123456L
   cli <- Sys.getenv("FASTQTL_BIN")
   if (nzchar(cli)) {
@@ -47,21 +48,29 @@ main <- function() {
       expr, rowData = data.frame(sample_name = samples),
       colData = data.frame(pheno_name = colnames(expr))
     )
-    geno <- bigstatsr::FBM(length(samples), nrow(map), type = "float",
-                           backingfile = file.path(output, "genotypes"))
-    read_dosages <- function() {
-      dosage_file <- file(file.path(inputs, "dosages.f32"), "rb")
-      on.exit(close(dosage_file))
-      for (start in seq.int(1L, nrow(map), by = 1024L)) {
-        cols <- seq.int(start, min(start + 1023L, nrow(map)))
-        n <- length(samples) * length(cols)
-        dosage <- readBin(dosage_file, "double", n = n, size = 4L, endian = "little")
-        stopifnot(length(dosage) == n, all(is.finite(dosage)))
-        geno[, cols] <- matrix(dosage, nrow = length(samples))
+    if (map_dosages) {
+      if (.Platform$endian != "little") stop("Direct dosage mapping requires a little-endian host")
+      backing <- file.path(output, "genotypes")
+      stopifnot(file.symlink(file.path(inputs, "dosages.f32"), paste0(backing, ".bk")))
+      geno <- bigstatsr::FBM(length(samples), nrow(map), type = "float",
+                             backingfile = backing, create_bk = FALSE, is_read_only = TRUE)
+    } else {
+      geno <- bigstatsr::FBM(length(samples), nrow(map), type = "float",
+                             backingfile = file.path(output, "genotypes"))
+      read_dosages <- function() {
+        dosage_file <- file(file.path(inputs, "dosages.f32"), "rb")
+        on.exit(close(dosage_file))
+        for (start in seq.int(1L, nrow(map), by = 1024L)) {
+          cols <- seq.int(start, min(start + 1023L, nrow(map)))
+          n <- length(samples) * length(cols)
+          dosage <- readBin(dosage_file, "double", n = n, size = 4L, endian = "little")
+          stopifnot(length(dosage) == n, all(is.finite(dosage)))
+          geno[, cols] <- matrix(dosage, nrow = length(samples))
+        }
+        stopifnot(!length(readBin(dosage_file, "double", n = 1L, size = 4L)))
       }
-      stopifnot(!length(readBin(dosage_file, "double", n = 1L, size = 4L)))
+      read_dosages()
     }
-    read_dosages()
     bigsnp <- structure(list(genotypes = geno, fam = data.frame(sample.ID = samples),
                              map = map), class = "bigSNP")
   })[["elapsed"]]
@@ -131,6 +140,13 @@ main <- function() {
             load_fbm_seconds, " seconds). Output: ", output)
     return(invisible(NULL))
   }
+  selection <- Sys.getenv("BIGQTL_BENCH_METHODS")
+  if (nzchar(selection)) {
+    selected <- trimws(strsplit(selection, ",", fixed = TRUE)[[1L]])
+    unknown <- setdiff(selected, names(methods))
+    if (length(unknown)) stop("Unavailable benchmark methods: ", paste(unknown, collapse = ", "))
+    methods <- methods[unique(selected)]
+  }
   # Run once to warm each method, then change method order every repeat.
   set.seed(seed)
   write_csv <- function(data, name) {
@@ -184,7 +200,9 @@ main <- function() {
   } else NULL
   manifest$fbm_setup_seconds <- load_fbm_seconds
   manifest$nominal_pairs <- tests
-  manifest$permutations <- if (nominal_only) 0L else n_perm
+  manifest$methods <- names(methods)
+  manifest$map_dosages <- map_dosages
+  manifest$permutations <- if (any(grepl("_permutation_", names(methods)))) n_perm else 0L
   manifest$repeats_excluding_warmup <- repeats
   manifest$seed <- seed
   manifest$threads <- threads
@@ -202,16 +220,15 @@ main <- function() {
   manifest$session <- capture.output(print(sessionInfo()))
   jsonlite::write_json(manifest, file.path(output, "run.json"), auto_unbox = TRUE, pretty = TRUE)
 
-  native_nominal <- check$native_nominal_memory$nominal
-  native_parquet <- as.data.frame(check$native_nominal_parquet$nominal)
-  legacy_nominal <- as.data.frame(check$current_nominal_parquet$stepwise)
-  parquet_dir <- check$current_nominal_parquet$stepwise_dir
-  if (!"pheno" %in% names(legacy_nominal)) {
-    files <- Sys.glob(file.path(parquet_dir, "*", "part-0.parquet"))
-    legacy_nominal <- do.call(rbind, lapply(files, function(path) {
+  legacy_parquet <- function(result) {
+    nominal <- as.data.frame(result$stepwise)
+    if ("pheno" %in% names(nominal)) return(nominal)
+    files <- Sys.glob(file.path(result$stepwise_dir, "*", "part-0.parquet"))
+    do.call(rbind, lapply(files, function(path) {
       cbind(pheno = sub("^pheno=", "", basename(dirname(path))), arrow::read_parquet(path))
     }))
   }
+  native_nominal <- check$native_nominal_memory$nominal
 
   nominal_compare <- function(other, label, abs_tol = 1e-6, rel_tol = 1e-5, log_tol = 1e-3) {
     key <- function(x) paste(x$pheno, x$snp)
@@ -236,25 +253,32 @@ main <- function() {
         all(se <= abs_tol + rel_tol * abs(y$se)) && all(delta_log <= log_tol)
     )
   }
-  comparison <- rbind(nominal_compare(native_parquet, "native_nominal_parquet"),
-                      nominal_compare(check$native_nominal_unbatched$nominal, "native_nominal_unbatched"),
-                      nominal_compare(legacy_nominal, "current_nominal_parquet"))
-  if ("current_nominal_memory" %in% names(check)) {
-    comparison <- rbind(comparison, nominal_compare(check$current_nominal_memory, "current_nominal_memory"))
-  }
-  if (!nominal_only) {
-    native_leads <- check$native_permutation_memory$lead
-    stopifnot(identical(native_leads, check$native_permutation_parquet$lead))
-    write_csv(native_leads, "native_permutation_leads.csv")
-  }
-
-  if (nzchar(cli)) {
-    cli_nominal <- read.delim(check$fastqtl_nominal_cli, header = FALSE,
+  comparison <- NULL
+  if (!is.null(native_nominal)) {
+    nominal_results <- list(
+      native_nominal_parquet = function(x) as.data.frame(x$nominal),
+      native_nominal_unbatched = function(x) x$nominal,
+      current_nominal_parquet = legacy_parquet,
+      current_nominal_memory = identity,
+      fastqtl_nominal_cli = function(x) read.delim(x, header = FALSE,
                              col.names = c("pheno", "snp", "distance", "ma_samples",
                                            "ma_count", "maf", "pvalue", "beta", "se"))
-    comparison <- rbind(comparison, nominal_compare(cli_nominal, "fastqtl_nominal_cli"))
+    )
+    comparators <- intersect(names(nominal_results), names(check))
+    comparison <- do.call(rbind, lapply(comparators, function(method) {
+      nominal_compare(nominal_results[[method]](check[[method]]), method)
+    }))
   }
-  if (nzchar(cli) && !nominal_only) {
+
+  native_leads <- check$native_permutation_memory$lead
+  parquet_leads <- check$native_permutation_parquet$lead
+  if (!is.null(native_leads) && !is.null(parquet_leads)) {
+    stopifnot(identical(native_leads, parquet_leads))
+  }
+  if (is.null(native_leads)) native_leads <- parquet_leads
+  if (!is.null(native_leads)) write_csv(native_leads, "native_permutation_leads.csv")
+  compare_permutation <- !is.null(check$fastqtl_permutation_cli) && !is.null(native_leads)
+  if (compare_permutation) {
     cli_perm <- read.delim(check$fastqtl_permutation_cli, header = FALSE,
                           col.names = c("pheno", "n_cis", "shape1", "shape2", "effective_df", "p_effective",
                                         "snp", "distance", "ma_samples", "ma_count", "maf", "ref_factor",
@@ -270,12 +294,14 @@ main <- function() {
     paired$abs_p_empirical <- abs(paired$p_empirical_native - paired$p_empirical_cli)
     write_csv(paired, "permutation_comparison.csv")
   }
-  write_csv(comparison, "nominal_comparison.csv")
   print(summary, row.names = FALSE)
-  print(comparison, row.names = FALSE)
+  if (!is.null(comparison)) {
+    write_csv(comparison, "nominal_comparison.csv")
+    print(comparison, row.names = FALSE)
+  }
   message("Reports and first timed run outputs: ", output)
   if (!all(comparison$pass)) stop("Nominal parity gate failed. See nominal_comparison.csv")
-  if (nzchar(cli) && !nominal_only && !isTRUE(all(paired$lead_match & paired$cis_count_match &
+  if (compare_permutation && !isTRUE(all(paired$lead_match & paired$cis_count_match &
                                  paired$abs_log10_p <= 1e-3))) {
     stop("Permutation lead parity gate failed. See permutation_comparison.csv")
   }

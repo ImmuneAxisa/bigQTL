@@ -4,7 +4,27 @@ The benchmark uses the public tensorQTL GEUVADIS example at commit `0c4db65a0cdc
 
 The measurements use a Linux x86-64 cloud VM on an AMD EPYC 9V74 host with a two-CPU quota, an 8 GiB cgroup memory limit, and overlay storage. R 4.5.3 uses OpenBLAS 0.3.34, and bigQTL was built with GCC 16.2.0. Each method uses one analysis worker and one BLAS thread. Timed repeats follow a warm-up and report elapsed wall time. The two benchmark workloads ran concurrently, which can add wall-time variation on this VM. VCF/BED preparation and loading the FBMs are separate from the mapping times. The independent-stream FastQTL comparison gates lead identity and cis counts, while the nominal comparisons use pair IDs, beta, standard error, and log-scale p-values.
 
-## Eight chr18 phenotypes
+## Compiled bigstatsr regression kernel
+
+The current backend invokes the compiled `bigstatsr::univLinReg5` routine for observed regressions. C++ reads phenotype and genotype FBMs directly. Permutation workers reuse the fitted genotype denominators and retain the same locus-wide inference. A regression test disables R-side FBM extraction and runs nominal, permutation and conditional scans successfully.
+
+Fresh final-build measurements ran each method sequentially with one worker and one BLAS thread, one warm-up and two timed repetitions. The nominal workload contains all 301 phenotypes and 2,927,819 pairs. [Run records](univlinreg-refactor.json)
+
+| Method | Median seconds | Range seconds |
+|---|---:|---:|
+| Current bigQTL nominal, Parquet | 32.4085 | 32.408–32.409 |
+| Refactored native nominal, Parquet | 37.292 | 36.559–38.025 |
+| Refactored native permutation, eight phenotypes, 1,000 shuffles | 25.173 | 25.090–25.256 |
+
+The nominal mapping time improved from 55.55 seconds in the initial implementation to 37.292 seconds in the fresh final-build measurement. These runs happened at different times on the shared VM. Against the fresh current-bigQTL baseline, the complete native nominal path remains 15.1% slower. The permutation run gives a final-build timing, with the original FastQTL comparison retained below as historical context.
+
+The final nominal outputs matched all 2,927,819 pairs in the freshly measured existing-bigQTL output. Maximum absolute differences were 1.23 × 10⁻¹³ in beta, 3.75 × 10⁻¹⁴ in standard error, and 1.24 × 10⁻¹² in log10 p. [Nominal parity](univlinreg-parity.csv)
+
+All eight permutation leads and cis counts matched the saved FastQTL results. Beta-adjusted log-scale Pearson correlation remains 0.999854, with Spearman correlation 1.000. The original and refactored native beta p-values agree to numerical precision with the same phenotype-keyed streams. The suite also compares against FastQTL with identical supplied permutations. [Permutation comparison](univlinreg-permutation-comparison.csv)
+
+Reproduce the final nominal timings with the preparation commands in the README, then set `BIGQTL_BENCH_MAP_DOSAGES=1`, `BIGQTL_BENCH_NOMINAL_ONLY=1`, `BIGQTL_BENCH_REPEATS=2` and `BIGQTL_BENCH_METHODS=native_nominal_parquet`. Run again with `BIGQTL_BENCH_METHODS=current_nominal_parquet`. For the final permutation timing, select `native_permutation_memory` on the eight-phenotype panel with 1,000 permutations and nominal-only mode unset. Each recorded run exited successfully.
+
+## Earlier implementation on eight chr18 phenotypes
 
 Five timed repeats after one warm-up. The already-cached inputs took 2.34 s to prepare, plus 1.18 s for the optional FastQTL export and indexing. FBM setup took 1.40 s. Output sizes include files created by each method, including logs or metadata where applicable. Permutation throughput counts cis pairs per second at 1,000 shuffles per phenotype. [Run manifest](geuvadis-8-run.json)
 
@@ -28,7 +48,7 @@ Native nominal Parquet took 1.59× as long as current bigQTL on this panel. Nati
 
 Separate fresh-process profiles sampled peak process-tree RSS of 319 MiB for current bigQTL nominal Parquet, 334 MiB for native nominal Parquet, and 231 MiB for the nominal CLI harness. The permutation profiles each peaked at 231 MiB for native in-memory and the CLI harness. These measurements include startup and FBM setup. The CLI profiles include the R controller as well as FastQTL. The sampler counts shared resident pages in each process.
 
-## All 301 chr18 phenotypes
+## Earlier implementation on all 301 chr18 phenotypes
 
 Two timed nominal repeats after one warm-up. Preparing the FBM inputs from the cached files took 29.13 s, and FBM setup in R took 14.41 s. The optional FastQTL export and indexing took 93.44 s. [Run manifest](geuvadis-301-run.json)
 
