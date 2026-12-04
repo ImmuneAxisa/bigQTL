@@ -1,5 +1,7 @@
 #!/usr/bin/env Rscript
 # Set BLAS thread limits before starting R. Requires PLINK 2 with --glm mperm.
+script <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE))
+source(file.path(dirname(normalizePath(script)), "../inst/extdata/qtl-validation/benchmark_calls.R"))
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) != 4L) {
   stop("Usage: Rscript benchmarks/run_plink_geuvadis.R PREPARED_DIR SOURCE_PFILE PLINK2 OUTPUT_DIR")
@@ -91,18 +93,16 @@ stopifnot(nrow(pvar) == nrow(map), !anyNA(variant_order), !anyDuplicated(variant
           identical(samples, read_tsv(paste0(panel, ".psam"))[["#IID"]]))
 
 native <- function(mode, repetition) {
-  bigQTL::fastqtl_cis(bigpheno, bigsnp, coords, design,
-                     cis_window = window, mode = mode, seed = seed,
-                     n_perm = n_perm, threads = 1L, do_rint = FALSE)
+  qtl_benchmark_native(bigpheno, bigsnp, coords, design, window, mode, seed,
+                       n_perm, threads = 1L, output_dir = NULL)
 }
 cli <- function(mode, repetition) {
   for (i in seq_along(features)) {
     feature <- features[i]
     prefix <- file.path(output, paste(mode, repetition, i, sep = "-"))
-    permutation <- if (mode == "permutation") paste0("mperm=", n_perm)
-    run_plink(c("--pfile", panel, "--extract", extract[[feature]],
-                "--pheno", pheno_file, "--pheno-name", feature, "--covar", covar_file,
-                "--seed", seed + i, "--glm", "omit-ref", "hide-covar", permutation), prefix)
+    flags <- qtl_benchmark_plink_flags(panel, extract[[feature]], pheno_file,
+                                      feature, covar_file, mode, seed + i, n_perm)
+    run_plink(flags, prefix)
   }
 }
 

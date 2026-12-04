@@ -1,6 +1,6 @@
 # PLINK 2 comparison on GEUVADIS chromosome 18
 
-The benchmark uses the eight-feature panel from `prepare_geuvadis.py`. It
+The benchmark uses the eight-feature panel from `prepare_geuvadis.R`. It
 fits additive linear models to 61,550 variants and feature pairs across 445
 samples, with an intercept and the 26 supplied covariates. It uses the
 prepared expression values directly and includes variants within 1 Mb of
@@ -9,7 +9,7 @@ each feature's TSS, including the endpoints.
 PLINK 2 subsets the original PGEN once to the 9,047 variants used by both
 tools. bigQTL maps the float32 ALT dosages decoded from the same PGEN.
 The benchmark uses `omit-ref` so PLINK 2 also reports the ALT-allele effect.
-A `pgenlib` check confirmed exact equality across all 4,025,915 dosage values
+The historical Python `pgenlib` check confirmed exact equality across all 4,025,915 dosage values
 after PLINK 2 subsetting. The source values on this panel were already 0, 1
 or 2, with no imputations. This comparison therefore covers integral
 dosages, even though both tools use dosage-capable inputs.
@@ -83,7 +83,7 @@ empirical statistics for every variant and feature pair.
 The exact decoded-input check can be rerun after preparing the PLINK panel:
 
 ```sh
-python3 benchmarks/check_plink_dosages.py /path/to/genes-8-window-1000000 \
+Rscript benchmarks/check_plink_dosages.R /path/to/genes-8-window-1000000 \
   /path/to/output/panel /path/to/dosage-check.json
 ```
 
@@ -95,3 +95,7 @@ These recorded comparisons predate the empirical-field cleanup. Current
 PLINK's larger squared-t tolerance. It is also the lead's empirical locus
 p-value; `p_empirical` is removed. EMP1 and beta fitting are unchanged.
 Numerical-boundary counts can differ from this archived build.
+
+The current preparation/checking path uses R `pgenlibr` 0.7.1. Its decoded
+inputs and dosage-check report match the historical Python outputs byte for
+byte. The benchmark measurements above have not been rerun for this port.

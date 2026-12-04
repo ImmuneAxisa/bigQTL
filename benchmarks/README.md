@@ -3,37 +3,44 @@
 For end-to-end software installation, pinned downloads, input formatting,
 matched model settings, output interpretation and historical source builds,
 start with [the validation vignette](../vignettes/qtl-validation.Rmd).
-On Linux x86-64 with R >=4.2, Python >=3.12 and the listed OS prerequisites:
+On Linux x86-64 with R >=4.2 and the listed OS prerequisites:
 
 ```sh
-python3 benchmarks/reproduce_validation.py --work-dir "$HOME/bigqtl-validation" --profile smoke
+bash benchmarks/reproduce_validation.sh --work-dir "$HOME/bigqtl-validation" --profile smoke
 ```
 
-The runner installs R/Python packages locally, verifies pinned FastQTL,
+The shell entry point installs R packages locally, verifies pinned FastQTL,
 bgzip/tabix and PLINK 2 executables, downloads/checks/formats GEUVADIS, then
 runs the comparisons. `smoke` uses 32 permutations and one timed repeat;
 `standard` uses 1,000 permutations and the recorded repeat counts; `full`
 also runs all 301 features and multi-signal conditioning; `historical` builds
 the archived implementations used in the vignette's timing tables in isolated
-libraries. `--prepare-only` stops after formatting. `--skip-install` uses the
-current Python/R environment and installed bigQTL; `--data-dir` can reuse an
+libraries. `--dry-run` lists commands without running them; `--prepare-only` stops after formatting. `--skip-install` uses the
+current R environment and installed bigQTL; `--data-dir` can reuse an
 existing cache. Each invocation writes a new timestamped results directory
 with `workflow.json`, numbered logs, software identities and full reports.
 It does not replace the vignette's recorded CSV snapshots. R dependencies
 are resolved from CRAN and recorded, rather than locked to old versions.
-[Workflow smoke-test record](reproduction-smoke.json) covers a fresh Python
+[Historical workflow smoke-test record](reproduction-smoke.json) covers the earlier Python runner with a fresh Python
 environment, fresh bigQTL install, fresh data downloads, all 61,550 pairs,
 32 permutations, and additional conditional/archived-output checks. These
-checks do not replace the recorded 1,000-permutation timing benchmarks.
+checks do not replace the recorded 1,000-permutation timing benchmarks. The
+shell/R port did not rerun or overwrite those measurements. Its R preparation
+and dosage checker were verified byte for byte against the existing inputs.
+
+Preparation, orchestration, downloads and checks are R. The only retained
+Python files are `run_arrow_output.py` and `profile_rss.py`, which execute
+fresh benchmark processes and sample RSS (standard library only, Python >=3.9).
+The standard/full profiles do not require Python. The vignette reads folded
+core model examples from the same packaged R source used by the harnesses.
 
 The harness compares bigQTL backends using the public GEUVADIS inputs from the [tensorQTL example](https://github.com/broadinstitute/tensorqtl/tree/0c4db65a0cdc47f3b824ae530b89d270ef5e0096/example). The default slice contains 445 samples, the first eight chr18 phenotypes in BED order, 26 covariates, and all polymorphic variants within any of their inclusive ±1 Mb windows. Preparation aligns all sample columns to the PSAM order and uses the same float32 ALT dosages for the FBM and optional reference VCF. Input assets are checked against pinned SHA-256 hashes.
 
-Install the checkout as an R package along with the benchmark's `jsonlite` and `digest` dependencies. Prepare the inputs with Python 3.12 or newer, `numpy==2.5.5`, and `pgenlib==0.95.2`. For the CLI comparison, put `bgzip` and `tabix` on PATH and use the Linux binary from the pinned [FastQTL fork](https://github.com/francois-a/fastqtl/tree/3af620bac046b6e4ec06e26c95c7135e6d415c80). That snapshot ships `bin/fastQTL.static` with SHA-256 `d09fa0746561d6371c95ca44f12f34e014f849f38a9c636e8edcf8920e635ae7`. The shipped binary's compiler and build flags are unverified.
+Install the checkout as an R package along with the benchmark's `jsonlite` and `digest` dependencies. Prepare the inputs with native R package `pgenlibr==0.7.1`; `install_validation_deps.R` pins its source SHA-256. For the CLI comparison, put `bgzip` and `tabix` on PATH and use the Linux binary from the pinned [FastQTL fork](https://github.com/francois-a/fastqtl/tree/3af620bac046b6e4ec06e26c95c7135e6d415c80). That snapshot ships `bin/fastQTL.static` with SHA-256 `d09fa0746561d6371c95ca44f12f34e014f849f38a9c636e8edcf8920e635ae7`. The shipped binary's compiler and build flags are unverified.
 
 ```sh
 R CMD INSTALL .
-python3 -m pip install numpy==2.5.5 pgenlib==0.95.2
-python3 benchmarks/prepare_geuvadis.py /tmp/bigqtl-geuvadis --reference
+Rscript benchmarks/prepare_geuvadis.R /tmp/bigqtl-geuvadis --reference
 export FASTQTL_BIN=/path/to/fastqtl/bin/fastQTL.static
 export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
 Rscript benchmarks/run_geuvadis.R /tmp/bigqtl-geuvadis/genes-8-window-1000000

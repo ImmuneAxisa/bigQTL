@@ -1,6 +1,8 @@
 #!/usr/bin/env Rscript
 # Set BLAS thread variables before starting this process. The optional CLI is single-threaded.
 main <- function() {
+  script <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE))
+  source(file.path(dirname(normalizePath(script)), "../inst/extdata/qtl-validation/benchmark_calls.R"), local = TRUE)
   args <- commandArgs(trailingOnly = TRUE)
   if (length(args) != 1L) stop("Usage: Rscript benchmarks/run_geuvadis.R <prepared directory>")
   inputs <- normalizePath(args[[1L]], mustWork = TRUE)
@@ -87,10 +89,8 @@ main <- function() {
   }, integer(1L)))
 
   native <- function(mode, save_to = NULL, batch_size = 128L) {
-    bigQTL::fastqtl_cis(bigpheno, bigsnp, coords, design,
-                       cis_window = window, mode = mode, seed = seed,
-                       n_perm = n_perm, threads = threads, output_dir = save_to,
-                       batch_size = batch_size)
+    qtl_benchmark_native(bigpheno, bigsnp, coords, design, window, mode, seed,
+                         n_perm, threads, output_dir = save_to, batch_size = batch_size)
   }
   legacy <- function(save_to) {
     bigQTL::marginalQTL(bigpheno, bigsnp, coords, design,
@@ -111,15 +111,9 @@ main <- function() {
   run_cli <- function(mode, save_to) {
     dir.create(save_to)
     result <- file.path(save_to, "results.tsv")
-    flags <- if (mode == "nominal") c("--threshold", "1") else c("--permute", n_perm)
-    flags <- c("--region", "chr18", "--window", window, "--seed", seed, flags)
-    paths <- c("--vcf" = file.path(inputs, "reference.vcf.gz"),
-               "--bed" = file.path(inputs, "reference.bed.gz"),
-               "--cov" = file.path(inputs, "reference.covariates.txt"),
-               "--out" = result, "--log" = file.path(save_to, "fastqtl.log"))
-    files <- as.vector(rbind(names(paths), shQuote(paths)))
+    flags <- qtl_benchmark_fastqtl_flags(inputs, save_to, window, mode, seed, n_perm)
     console <- file.path(save_to, "console.log")
-    status <- system2(cli, c(files, flags, "--silent"), stdout = console, stderr = console)
+    status <- system2(cli, shQuote(flags), stdout = console, stderr = console)
     if (status != 0L || !file.exists(result)) stop("FastQTL failed. See ", console)
     result
   }
