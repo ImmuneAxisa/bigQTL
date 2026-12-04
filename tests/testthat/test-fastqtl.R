@@ -80,13 +80,14 @@ test_that("native nominal results agree with lm across independent FBM row maps"
 
   expect_false("empty" %in% result$nominal$pheno)
   expect_equal(result$lead$n_cis[result$lead$pheno == "empty"], 0)
-  expect_false(any(c("log_p", "cor", "p_perm", "p_beta", "p_emp2") %in% names(result$nominal)))
+  expect_named(result$nominal,
+               c("pheno", "chromosome", "snp", "beta", "se", "t_stat", "pvalue", "round"))
   expect_false(any(c("log_p", "cor") %in% names(result$lead)))
 })
 
 test_that("native cis scans decode arbitrary code256 dosages", {
   ordinary <- run_fastqtl_fixture(make_fastqtl_fixture())
-  coded <- run_fastqtl_fixture(make_fastqtl_fixture(coded = TRUE))
+  coded <- run_fastqtl_fixture(make_fastqtl_fixture(coded = TRUE), output_rows = 3L)
   expect_equal(coded$nominal, ordinary$nominal)
   expect_equal(coded$lead, ordinary$lead)
 })
@@ -121,7 +122,8 @@ test_that("exact intervals include both endpoints and retain monomorphic rows", 
   expect_equal(result$nominal$beta[1], unname(coef(fit)[2]))
 
   perm <- fastqtl_cis(d$bigpheno, d$bigsnp, d$pheno_coord, d$design,
-                     cis_window = 0, mode = "permutation", n_perm = 64L)
+                     cis_window = 0, mode = "permutation", n_perm = 64L,
+                     output_rows = 1L)
   expect_identical(perm$nominal$snp, c("rs3", "rs7"))
   expect_true(all(is.na(perm$nominal[2, c("cor", "p_perm", "p_beta", "p_emp2")])))
   expect_equal(perm$lead$n_tested, 1L)
@@ -215,7 +217,8 @@ test_that("permutation results are stable under worker and phenotype order chang
   d <- make_fastqtl_fixture()
   one <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L)
   d$pheno_coord <- d$pheno_coord[rev(seq_len(nrow(d$pheno_coord))), ]
-  two <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L, threads = 2L)
+  two <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L,
+                             threads = 2L, output_rows = 3L)
   sort_leads <- function(out) {
     lead <- out$lead[order(out$lead$round, out$lead$pheno), ]
     rownames(lead) <- NULL
@@ -253,21 +256,103 @@ test_that("conditioning on the first discovered dosage exposes a second signal",
 
 test_that("streamed Parquet output agrees with in-memory scans across batches and rounds", {
   d <- make_fastqtl_fixture()
+  d$pheno_coord[d$pheno_coord$pheno_name == "empty", "chromosome"] <- "contig/2"
+  d$bigsnp$map$chromosome[15L] <- "contig/2"
+  d$bigsnp$map$marker.ID[15L] <- "rs\u03b2"
   path <- tempfile()
   on.exit(unlink(path, recursive = TRUE))
-  run <- function(path = NULL) {
+  run <- function(path = NULL, output_rows = 1000000L, threads = 1L, batch_size = 128L) {
     run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L,
                         conditional_rounds = 1L, q_threshold = 1,
-                        return_nominal = TRUE, batch_size = 1L, output_dir = path)
+                        batch_size = batch_size, output_dir = path,
+                        output_rows = output_rows, threads = threads)
+  }
+  sorted_nominal <- function(rows) {
+    rows <- as.data.frame(rows)
+    rows <- as.data.frame(rows[order(rows$round, rows$pheno, rows$snp), names(expected$nominal)])
+    rownames(rows) <- NULL
+    rows
   }
   expected <- run()
-  streamed <- run(path)
-  expect_equal(streamed$lead, expected$lead)
+  small <- run(output_rows = 3L, threads = 2L)
+  streamed <- run(path, output_rows = 3L, threads = 2L, batch_size = 1L)
+  invisible(gc())
+  expect_identical(small$nominal, expected$nominal)
+  expect_identical(small$lead, expected$lead)
+  expect_identical(streamed$lead, expected$lead)
+  expect_s3_class(streamed$nominal, "Dataset")
+  expect_setequal(names(streamed$nominal), c(
+    "pheno", "chromosome", "snp", "beta", "se", "t_stat", "pvalue", "round",
+    "cor", "p_perm", "p_beta", "p_emp2"
+  ))
   expect_error(run(path), "not empty")
-  expect_equal(as.data.frame(as.data.frame(streamed$nominal)), expected$nominal,
-               ignore_attr = "row.names")
+  expect_identical(sorted_nominal(streamed$nominal), sorted_nominal(expected$nominal))
+  nominal_path <- file.path(path, "fastqtl", "nominal")
+  parts <- list.files(nominal_path, pattern = "^part-.*[.]parquet$", recursive = TRUE)
+  expect_true(any(grepl("^chromosome=1/round=1/", parts)))
+  expect_true(any(grepl("^chromosome=contig%2F2/round=0/", parts)))
+  expect_gt(sum(grepl("^chromosome=1/round=0/", parts)), 2L)
+  rows_per_part <- vapply(file.path(nominal_path, parts), function(part) {
+    nrow(arrow::read_parquet(part, as_data_frame = FALSE))
+  }, numeric(1L))
+  expect_true(all(rows_per_part > 0L & rows_per_part <= 3L))
+  expect_equal(sum(rows_per_part), nrow(expected$nominal))
   persisted_lead <- as.data.frame(arrow::read_parquet(file.path(path, "fastqtl", "lead.parquet")))
   expect_equal(persisted_lead, expected$lead, ignore_attr = "row.names")
+})
+
+test_that("output_rows must be a positive integer", {
+  d <- make_fastqtl_fixture()
+  for (invalid in list(0, -1, 1.5, NA, Inf, c(1L, 2L))) {
+    expect_error(run_fastqtl_fixture(d, output_rows = invalid), "output_rows")
+  }
+})
+
+test_that("file output writes the lead summary even when there are no SNP batches", {
+  d <- make_fastqtl_fixture()
+  d$pheno_coord <- d$pheno_coord[d$pheno_coord$pheno_name == "empty", ]
+  path <- tempfile()
+  on.exit(unlink(path, recursive = TRUE))
+  expected <- run_fastqtl_fixture(d)
+  streamed <- run_fastqtl_fixture(d, output_dir = path, output_rows = 1L)
+  expect_identical(streamed$nominal, expected$nominal)
+  expect_equal(nrow(streamed$nominal), 0L)
+  expect_identical(streamed$lead, expected$lead)
+  expect_identical(list.files(path, recursive = TRUE), "fastqtl/lead.parquet")
+})
+
+test_that("a failed Parquet write discards its partial file and aborts the scan", {
+  skip_if_not("local_mocked_bindings" %in% getNamespaceExports("testthat"))
+  d <- make_fastqtl_fixture(coded = TRUE)
+  failed <- tempfile()
+  recovered <- tempfile()
+  on.exit(unlink(c(failed, recovered), recursive = TRUE))
+  write_parquet <- arrow::write_parquet
+  writes <- 0L
+  local_mocked_bindings(write_parquet = function(x, sink, ...) {
+    writes <<- writes + 1L
+    if (writes == 1L) invisible(gc())
+    if (writes == 2L) {
+      writeLines("incomplete Parquet output", sink)
+      stop("injected Parquet failure")
+    }
+    write_parquet(x, sink, ...)
+  }, .package = "arrow")
+  run <- function(path = NULL) {
+    run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, threads = 2L,
+                        output_dir = path, output_rows = 3L)
+  }
+
+  expect_error(run(failed), "injected Parquet failure")
+  expect_identical(writes, 2L)
+  remaining <- list.files(failed, recursive = TRUE, all.files = TRUE)
+  expect_length(remaining, 1L)
+  expect_match(remaining, "/part-.*[.]parquet$")
+  invisible(gc())
+  out <- run(recovered)
+  expected <- run()
+  expect_identical(out$lead, expected$lead)
+  expect_equal(nrow(as.data.frame(out$nominal)), nrow(expected$nominal))
 })
 
 test_that("the pinned FastQTL CLI matches the FBM calculation on the same dosages", {

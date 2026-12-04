@@ -7,11 +7,28 @@ fastqtl_output_open <- function(output_dir) {
     stop("FastQTL output directory is not empty: ", path,
          ". Use a new output directory.", call. = FALSE)
   }
-  normalizePath(path, mustWork = TRUE)
+  output <- new.env(parent = emptyenv())
+  output$path <- normalizePath(path, mustWork = TRUE)
+  output$files <- character()
+  output$next_file <- 0L
+  output
 }
 
-fastqtl_output_write_batch <- function(output, round, batch, nominal) {
-  path <- file.path(output, sprintf("round-%04d-batch-%09d.parquet", round, batch))
-  arrow::write_parquet(nominal, path)
-  path
+fastqtl_output_write_batch <- function(output, chromosome, round, batch) {
+  output$next_file <- output$next_file + 1L
+  directory <- file.path(
+    output$path, "nominal",
+    paste0("chromosome=", utils::URLencode(chromosome, reserved = TRUE, repeated = TRUE)),
+    paste0("round=", round)
+  )
+  if (!dir.exists(directory) && !dir.create(directory, recursive = TRUE, showWarnings = FALSE)) {
+    stop("Cannot create FastQTL partition directory ", directory, call. = FALSE)
+  }
+  path <- file.path(directory, sprintf("part-%09d.parquet", output$next_file))
+  temporary <- paste0(path, ".partial")
+  on.exit(unlink(temporary), add = TRUE)
+  arrow::write_parquet(batch, temporary)
+  if (!file.rename(temporary, path)) stop("Cannot finalize FastQTL output file ", path, call. = FALSE)
+  output$files <- c(output$files, path)
+  invisible(path)
 }

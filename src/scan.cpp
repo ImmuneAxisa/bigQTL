@@ -23,6 +23,7 @@
 #include <variant>
 #include <vector>
 
+#include "arrow_output.h"
 #include "permutation_stats.h"
 
 namespace {
@@ -414,77 +415,105 @@ struct Scan {
 
 };
 
-Rcpp::List to_r(Result& result, double df, bool permutation) {
-    const Index n = result.candidates.size();
-    Rcpp::IntegerVector column(n);
-    Rcpp::NumericVector beta(n), se(n), p(n);
-    for (Index j = 0; j < n; ++j) {
-        if (j % 4096 == 0) Rcpp::checkUserInterrupt();
-        const Candidate& candidate = result.candidates[j];
-        column[j] = candidate.column;
-        beta[j] = std::isnan(candidate.beta) ? NA_REAL : candidate.beta;
-        se[j] = std::isnan(candidate.se) ? NA_REAL : candidate.se;
-        p[j] = std::isnan(candidate.t) ? NA_REAL : 2 * R::pt(candidate.t, df, false, false);
+bigqtl_arrow::Rows::Statistics variant_statistics(
+    const Result& result, Index j, double df, const PermutationBetaFit& fit
+) {
+    const auto& candidate = result.candidates[j];
+    const double pvalue = std::isnan(candidate.t) ? missing :
+        2 * R::pt(candidate.t, df, false, false);
+    bigqtl_arrow::Rows::Statistics stats{
+        candidate.beta, candidate.se, candidate.beta / candidate.se, pvalue,
+        missing, missing, missing, missing
+    };
+    if (!std::isfinite(candidate.cor) || result.maxima.empty()) return stats;
+
+    const double denominator = static_cast<double>(result.maxima.size()) + 1;
+    const auto cutoffs = empirical_cutoffs(candidate, df);
+    const auto first_exceedance = std::lower_bound(
+        result.maxima.begin(), result.maxima.end(), cutoffs.lower);
+    stats[4] = candidate.cor;
+    stats[5] = (1 + 0.5 * result.pointwise_counts[j]) / denominator;
+    stats[7] = (1 + static_cast<double>(result.maxima.end() - first_exceedance)) /
+        denominator;
+    if (std::isfinite(fit.p_beta)) {
+        if (j == static_cast<Index>(result.lead)) {
+            stats[6] = fit.p_beta;
+        } else {
+            const double effective = permutation_stats::correlation_tail(
+                std::abs(candidate.cor), fit.effective_df);
+            stats[6] = R::pbeta(effective, fit.shape1, fit.shape2, true, false);
+        }
     }
+    return stats;
+}
+
+Rcpp::List export_gene(Result& result, Index index, double df, bool permutation,
+                       bool return_nominal, bigqtl_arrow::Output& output) {
     int exceedances = NA_INTEGER;
-    double effective_df = NA_REAL, shape1 = NA_REAL, shape2 = NA_REAL;
-    double p_effective = NA_REAL, p_beta = NA_REAL;
-    const char* fit_status = "no_fit";
+    PermutationBetaFit fit{NA_REAL, NA_REAL, NA_REAL, NA_REAL, NA_REAL, "no_fit"};
     if (result.lead >= 0 && !result.maxima.empty()) {
         const double lead = std::abs(result.candidates[result.lead].cor);
+        const double cutoff = lead - 8 * std::numeric_limits<double>::epsilon() * lead;
         exceedances = std::count_if(result.maxima.begin(), result.maxima.end(),
-                                    [&](double maximum) { return maximum >= lead - 8 * std::numeric_limits<double>::epsilon() * lead; });
-        const auto fit = fit_permutation_beta(lead, result.maxima, df, result.n_cis);
-        effective_df = fit.effective_df;
-        shape1 = fit.shape1;
-        shape2 = fit.shape2;
-        p_effective = fit.p_effective;
-        p_beta = fit.p_beta;
-        fit_status = fit.status;
+                                    [cutoff](double maximum) { return maximum >= cutoff; });
+        fit = fit_permutation_beta(lead, result.maxima, df, result.n_cis);
+        std::sort(result.maxima.begin(), result.maxima.end());
     }
-    auto output = Rcpp::List::create(
+
+    const int n = result.lead < 0 ? 0 : 1;
+    Rcpp::IntegerVector column(n);
+    Rcpp::NumericVector beta(n), se(n), p(n);
+    Rcpp::NumericVector cor(n), p_perm(n), p_beta_snp(n), p_emp2(n);
+    if (n) {
+        const auto stats = variant_statistics(result, result.lead, df, fit);
+        const auto r_value = [](double value) { return std::isnan(value) ? NA_REAL : value; };
+        column[0] = result.candidates[result.lead].column;
+        beta[0] = r_value(stats[0]);
+        se[0] = r_value(stats[1]);
+        p[0] = r_value(stats[3]);
+        if (permutation) {
+            cor[0] = r_value(stats[4]);
+            p_perm[0] = r_value(stats[5]);
+            p_beta_snp[0] = r_value(stats[6]);
+            p_emp2[0] = r_value(stats[7]);
+        }
+    }
+
+    if (return_nominal) {
+        // Cis windows are fitted in position order, whereas the public
+        // nominal output uses the original genotype column order.
+        const auto by_column = [&](Index a, Index b) {
+            return result.candidates[a].column < result.candidates[b].column;
+        };
+        Indices order(result.candidates.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::sort(order.begin(), order.end(), by_column);
+        for (Index row = 0; row < order.size(); ++row) {
+            if (row % max_fit_chunk == 0) Rcpp::checkUserInterrupt();
+            const Index j = order[row];
+            output.append(index, result.candidates[j].column,
+                          variant_statistics(result, j, df, fit));
+        }
+    }
+
+    auto summary = Rcpp::List::create(
         Rcpp::_["column"] = column, Rcpp::_["beta"] = beta, Rcpp::_["se"] = se,
         Rcpp::_["p"] = p,
-        Rcpp::_["lead"] = result.lead < 0 ? NA_INTEGER : result.lead + 1,
+        Rcpp::_["lead"] = n ? 1 : NA_INTEGER,
         Rcpp::_["status"] = result.status,
         Rcpp::_["exceedances"] = exceedances,
         Rcpp::_["n_cis"] = static_cast<int>(result.n_cis),
         Rcpp::_["n_tested"] = static_cast<int>(result.n_tested),
-        Rcpp::_["effective_df"] = effective_df, Rcpp::_["shape1"] = shape1,
-        Rcpp::_["shape2"] = shape2, Rcpp::_["p_effective"] = p_effective,
-        Rcpp::_["p_beta"] = p_beta, Rcpp::_["fit_status"] = fit_status);
+        Rcpp::_["effective_df"] = fit.effective_df, Rcpp::_["shape1"] = fit.shape1,
+        Rcpp::_["shape2"] = fit.shape2, Rcpp::_["p_effective"] = fit.p_effective,
+        Rcpp::_["p_beta"] = fit.p_beta, Rcpp::_["fit_status"] = fit.status);
     if (permutation) {
-        Rcpp::NumericVector cor(n, NA_REAL), p_perm(n, NA_REAL), p_beta_snp(n, NA_REAL),
-            p_emp2(n, NA_REAL);
-        std::sort(result.maxima.begin(), result.maxima.end());
-        const double denominator = static_cast<double>(result.maxima.size()) + 1;
-        for (Index j = 0; j < n; ++j) {
-            if (j % 4096 == 0) Rcpp::checkUserInterrupt();
-            const auto& candidate = result.candidates[j];
-            if (!std::isfinite(candidate.cor) || result.maxima.empty()) continue;
-            cor[j] = candidate.cor;
-            p_perm[j] = (1 + 0.5 * result.pointwise_counts[j]) / denominator;
-            const auto cutoffs = empirical_cutoffs(candidate, df);
-            const auto first_exceedance = std::lower_bound(
-                result.maxima.begin(), result.maxima.end(), cutoffs.lower);
-            p_emp2[j] = (1 + static_cast<double>(result.maxima.end() - first_exceedance)) /
-                denominator;
-            if (std::isfinite(p_beta)) {
-                if (j == static_cast<Index>(result.lead)) {
-                    p_beta_snp[j] = p_beta;
-                } else {
-                    const double effective = permutation_stats::correlation_tail(
-                        std::abs(candidate.cor), effective_df);
-                    p_beta_snp[j] = R::pbeta(effective, shape1, shape2, true, false);
-                }
-            }
-        }
-        output.push_back(cor, "cor");
-        output.push_back(p_perm, "p_perm");
-        output.push_back(p_beta_snp, "p_beta_snp");
-        output.push_back(p_emp2, "p_emp2");
+        summary.push_back(cor, "cor");
+        summary.push_back(p_perm, "p_perm");
+        summary.push_back(p_beta_snp, "p_beta_snp");
+        summary.push_back(p_emp2, "p_emp2");
     }
-    return output;
+    return summary;
 }
 
 } // namespace
@@ -493,7 +522,8 @@ extern "C" SEXP bigqtl_scan(
     SEXP genotype_, SEXP phenotype_, SEXP grows_, SEXP prows_, SEXP columns_,
     SEXP first_, SEXP last_, SEXP pheno_columns_, SEXP basis_, SEXP seeds_,
     SEXP fixed_perms_, SEXP n_perm_, SEXP threads_, SEXP block_bytes_, SEXP rint_,
-    SEXP conditioning_, SEXP positions_, SEXP intervals_, SEXP return_nominal_) {
+    SEXP conditioning_, SEXP positions_, SEXP intervals_, SEXP return_nominal_,
+    SEXP output_) {
     BEGIN_RCPP
     const ScanMatrix genotype(genotype_), phenotype(phenotype_);
     const Rcpp::IntegerVector fit_rows(grows_);
@@ -609,14 +639,15 @@ extern "C" SEXP bigqtl_scan(
                     return_nominal};
 
     const arma::mat design(basis.data(), n, rank, false, true);
-    Rcpp::List output(count);
+    Rcpp::List leads(count);
+    bigqtl_arrow::Output output(Rcpp::List(output_), count, genotype.ncol(), n_perm != 0);
     if (!n_perm) {
         for (Index i = 0; i < count; ++i) {
             Result result;
             scan.fit(tasks[i], result, static_cast<int>(cores), design);
-            output[i] = to_r(result, df, false);
+            leads[i] = export_gene(result, i, df, false, return_nominal, output);
         }
-        return output;
+        return output.finish(leads);
     }
 
     struct Slot {
@@ -670,10 +701,13 @@ extern "C" SEXP bigqtl_scan(
             std::unique_lock<std::mutex> lock(mutex);
             if (error) std::rethrow_exception(error);
             const auto ready = std::find_if(slots.begin(), slots.end(),
-                                            [](const Slot& slot) { return slot.ready; });
+                                            [finished](const Slot& slot) {
+                                                return slot.ready && slot.index == finished;
+                                            });
             if (ready != slots.end()) {
                 lock.unlock();
-                output[ready->index] = to_r(ready->result, df, true);
+                leads[finished] = export_gene(ready->result, finished, df, true,
+                                              return_nominal, output);
                 lock.lock();
                 ready->result = Result{};
                 ready->ready = false;
@@ -681,7 +715,7 @@ extern "C" SEXP bigqtl_scan(
                 continue;
             }
             const auto idle = std::find_if(slots.begin(), slots.end(),
-                                            [](const Slot& slot) { return !slot.pending; });
+                                            [](const Slot& slot) { return !slot.pending && !slot.ready; });
             if (next < count && idle != slots.end()) {
                 lock.unlock();
                 scan.fit(tasks[next], idle->result, 1, design);
@@ -700,12 +734,12 @@ extern "C" SEXP bigqtl_scan(
     join();
     Rcpp::checkUserInterrupt();
 
-    return output;
+    return output.finish(leads);
     END_RCPP
 }
 
 static const R_CallMethodDef call_methods[] = {
-    {"bigqtl_scan", reinterpret_cast<DL_FUNC>(&bigqtl_scan), 19},
+    {"bigqtl_scan", reinterpret_cast<DL_FUNC>(&bigqtl_scan), 20},
     {nullptr, nullptr, 0}
 };
 

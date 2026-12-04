@@ -2,11 +2,9 @@
 
 Design for review • December 2026
 
-The [progressive output amendment](progressive-output.md) supersedes this plan's
-output design where more specific: complete genome-wide SNP results must be
-written progressively using bounded native batches and returned as a lazy
-Dataset. It adds memory accounting, shard/row-group policies, oversized-locus
-handling and production-scale output benchmarks. It proposes no resume workflow.
+The [progressive output design](progressive-output.md) describes the current
+native row batches, chromosome and round partitions, and lazy output Dataset.
+It also describes the memory costs that depend on the scan itself.
 
 ## Decision and scope
 

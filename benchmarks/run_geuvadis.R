@@ -5,7 +5,12 @@ main <- function() {
   if (length(args) != 1L) stop("Usage: Rscript benchmarks/run_geuvadis.R <prepared directory>")
   inputs <- normalizePath(args[[1L]], mustWork = TRUE)
   manifest <- jsonlite::read_json(file.path(inputs, "inputs.json"))
-  output <- tempfile("run-", tmpdir = inputs)
+  profile_method <- Sys.getenv("BIGQTL_BENCH_PROFILE_METHOD")
+  profile_output <- Sys.getenv("BIGQTL_BENCH_PROFILE_OUTPUT")
+  output <- if (nzchar(profile_method) && nzchar(profile_output)) {
+    profile_output
+  } else tempfile("run-", tmpdir = inputs)
+  if (file.exists(output)) stop("Benchmark output already exists: ", output)
   dir.create(output)
 
   positive_int <- function(key, default, minimum = 1L) {
@@ -131,7 +136,6 @@ main <- function() {
     methods$fastqtl_nominal_cli <- function(path) run_cli("nominal", path)
     if (!nominal_only) methods$fastqtl_permutation_cli <- function(path) run_cli("permutation", path)
   }
-  profile_method <- Sys.getenv("BIGQTL_BENCH_PROFILE_METHOD")
   if (nzchar(profile_method)) {
     if (!profile_method %in% names(methods)) stop("Unknown benchmark method: ", profile_method)
     gc()
@@ -140,8 +144,22 @@ main <- function() {
       Rprof(rprof_file, interval = 0.01)
       on.exit(Rprof(NULL), add = TRUE)
     }
-    elapsed <- system.time(methods[[profile_method]](file.path(output, "profile")))[["elapsed"]]
+    elapsed <- system.time(result <- methods[[profile_method]](file.path(output, "profile")))[["elapsed"]]
     if (nzchar(rprof_file)) Rprof(NULL)
+    if (nzchar(profile_output)) {
+      package_dll <- getLoadedDLLs()[["bigQTL"]][["path"]]
+      profile_fields <- c("regression_engine", "regression_engine_version", "n_samples",
+                          "covariate_rank", "batch_size", "block_bytes", "output_rows")
+      metadata <- if (is.list(result)) result$metadata
+      scan <- metadata[intersect(profile_fields, names(metadata))]
+      jsonlite::write_json(
+        list(elapsed_s = elapsed, fbm_setup_s = load_fbm_seconds,
+             nominal_pairs = tests, package_dll = package_dll,
+             package_dll_sha256 = digest::digest(file = package_dll, algo = "sha256", serialize = FALSE),
+             session = capture.output(print(sessionInfo())), scan = scan),
+        file.path(output, "profile.json"), auto_unbox = TRUE, pretty = TRUE
+      )
+    }
     message("Profiled ", profile_method, " in ", elapsed, " seconds (FBM setup ",
             load_fbm_seconds, " seconds). Output: ", output)
     return(invisible(NULL))

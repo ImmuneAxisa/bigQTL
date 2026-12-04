@@ -144,7 +144,7 @@ eigenMT_batch(bigsnp, pheno_coord = pheno_coord_df, ind.row = ind_row, ncores = 
 
 # Native FastQTL-compatible scans
 
-The native engine reads phenotype and genotype FBMs directly. C++ owns the phenotype scan within each bounded batch. Supply precomputed covariates in
+The native engine reads phenotype and genotype FBMs directly. Supply precomputed covariates in
 a matrix or data frame with sample IDs as row names. Automatic PCs default to
 zero and phenotype rank normalization defaults to `FALSE` across the public
 wrappers. To reproduce earlier preprocessing defaults, request
@@ -175,7 +175,8 @@ fit$nominal  # per-variant results, including permutation p-values
 # Test exactly the caller's custom inclusive intervals.
 nominal <- fastqtl_cis(
   bp, bigsnp, custom_intervals, design = design_matrix,
-  cis_window = 0, mode = "nominal", output_dir = "results/nominal"
+  cis_window = 0, mode = "nominal", output_dir = "results/nominal",
+  output_rows = 250000L
 )
 ```
 
@@ -191,10 +192,11 @@ The native conditional protocol is selected explicitly through
 Existing stepwise and all-but-one flags apply to the legacy engine.
 Each conditional round corrects across the eligible phenotype family.
 Storey q-values use a smoothed pi0 estimate, falling back to pi0 = 1 when
-the estimate is invalid. The nominal table's `fdr` column is per-phenotype BH.
+the estimate is invalid.
 
-Both modes return SNP rows by default. Set `return_nominal = FALSE` for the
-lead summary alone. Permutation mode adds these columns to the SNP rows.
+Both modes return SNP rows with `pheno`, `chromosome`, `snp`, `beta`, `se`,
+`t_stat`, `pvalue`, and `round`. Set `return_nominal = FALSE` for the lead
+summary alone. Permutation mode adds these columns to the SNP rows.
 
 - `cor` is the residual Pearson correlation.
 - `p_perm` is the pointwise empirical p-value (EMP1), using each SNP's own
@@ -210,21 +212,38 @@ The lead table also includes the lead SNP's `p_perm` and `p_emp2`. Its
 PLINK 1.9 qassoc mperm tie conventions (half-weight and full-weight ties,
 respectively), with numerical roundoff protection near perfect fits. The
 maxT correction family is the supplied cis locus for that phenotype. See the
-[pinned PLINK implementation](https://github.com/chrchang/plink-ng/blob/66bc5af039e03c6a2df93ab518a5f59049125fd9/1.9/plink_assoc.c#L9080-L9116). With `output_dir`, SNP rows stream to one Parquet file per nonempty batch
-and `fit$nominal` is an Arrow dataset when there are SNP rows. The final lead
-summary is written to `lead.parquet`. Both outputs go in the `fastqtl`
-subdirectory of `output_dir`, which must be empty or absent at the start of
-each scan.
+[pinned PLINK implementation](https://github.com/chrchang/plink-ng/blob/66bc5af039e03c6a2df93ab518a5f59049125fd9/1.9/plink_assoc.c#L9080-L9116).
 
-`block_bytes` bounds worker scratch. Results and the immutable covariate basis
-also consume memory. In-memory nominal results grow with the number of tested
-pairs. Output batches are sized by estimated result rows, with a single
-phenotype as the smallest unit.
+With `output_dir`, SNP rows stream to
+`fastqtl/nominal/chromosome=<chromosome>/round=<round>/part-*.parquet`.
+`fit$nominal` is a lazy Arrow Dataset when there are SNP rows. The final lead
+summary goes to `fastqtl/lead.parquet`. The `fastqtl` subdirectory of
+`output_dir` must be empty or absent at the start of each scan. Sort rows
+explicitly when the order of a query result matters.
+
+To reopen the SNP dataset later, specify the Hive partition types so labels
+such as `"22"` are read as chromosome strings.
+
+```r
+saved <- arrow::open_dataset(
+  "results/native/fastqtl/nominal",
+  partitioning = arrow::hive_partition(
+    chromosome = arrow::utf8(), round = arrow::int32(), null_fallback = ""
+  )
+)
+```
+
+`output_rows` sets the maximum rows per output batch (default 1,000,000).
+A phenotype with more rows spans multiple batches. `block_bytes` separately
+bounds worker scratch. Active loci, the covariate basis, Arrow and Parquet
+buffers, and the lead summary also consume memory. Without `output_dir`,
+`fit$nominal` is a data frame whose size grows with the number of tested pairs.
 
 Observed regressions call the compiled `bigstatsr::univLinReg5` routine used by
 `big_univLinReg`, directly from C++. Both phenotype and genotype values are read
 through their FBM pointers inside C++. R aligns IDs and constructs the covariate
-basis before the scan, then formats results and writes output between batches.
+basis before the scan. Native code assembles SNP results in Arrow buffers,
+and the main R thread imports and writes each finished batch.
 No phenotype or SNP vector is extracted by R inside the scan. The compiled
 fitter runs on the main R thread because it allocates R objects. Nominal scans
 can parallelize SNPs through the fitter's OpenMP support. Permutation scans

@@ -26,7 +26,8 @@ fastqtl_cis(
   exclude_pheno_names = NULL,
   return_nominal = TRUE,
   batch_size = 128L,
-  verbose = FALSE
+  verbose = FALSE,
+  output_rows = 1000000L
 )
 }
 \arguments{
@@ -86,6 +87,9 @@ modes. The lead summary is always returned.}
 \item{batch_size}{Maximum number of phenotypes in a native call.}
 
 \item{verbose}{Report progress.}
+
+\item{output_rows}{Maximum SNP rows per native output chunk and Parquet file.
+This bounds the output buffer, not total process memory or per-locus scratch.}
 }
 \value{
 A list with \code{nominal}, \code{lead}, and \code{metadata}. The lead table
