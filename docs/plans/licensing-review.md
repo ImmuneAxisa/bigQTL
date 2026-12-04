@@ -3,18 +3,22 @@
 Reviewed 4 December 2026 against branch `plan/fastqtl-fbm`, base commit
 `992702d`, the current native sources and the reference versions below.
 This is a technical assessment of distribution requirements, not a legal opinion.
-It does not change `DESCRIPTION`, existing copyright grants or `LICENSE.md`.
+Following maintainer authorization, this revision adopts GPL version 3 for the
+current bigQTL software and first-party documentation. `DESCRIPTION` now declares
+`GPL-3`; `COPYING` contains the full license, and `inst/COPYRIGHTS` plus
+`inst/licenses/` retain third-party notices. The C++ sources explicitly identify
+bigstatsr/rmio, FastQTL and Arrow provenance. Prior license grants are not revoked.
 
-## Recommendation
+## Adopted license
 
-Distribute the combined native bigQTL software under **GPL version 3**, with
-the required upstream notices and corresponding source. The current
-`License: CC BY 4.0` declaration alone does not describe the terms governing
-the compiled GPL code in this refactor. Obtain maintainer/rightsholder agreement
-on the project's software licensing before making that metadata change.
-Documentation can retain CC BY 4.0 with a clearly stated, separate scope.
+The combined native bigQTL software is distributed under **GPL version 3**,
+with the required upstream notices and corresponding source. The former
+`License: CC BY 4.0` declaration alone did not describe the terms governing
+the compiled GPL code in this refactor. The maintainer has authorized the
+GPL-3 change; no separate CC BY exception is being applied to the current
+first-party documentation. Earlier CC BY grants remain effective.
 
-This recommendation does not depend on proving whether the FastQTL-compatible
+This decision does not depend on proving whether the FastQTL-compatible
 beta routine is a copyright adaptation: the native regression path already
 instantiates GPL-3 bigstatsr templates inside bigQTL's shared library.
 
@@ -29,7 +33,7 @@ instantiates GPL-3 bigstatsr templates inside bigQTL's shared library.
 | Rcpp / RcppArmadillo | `LinkingTo` and native includes | The Rcpp bridge packages declare GPL-2-or-later, which permits GPLv3 use. Armadillo itself has separate Apache-2.0 terms in current releases. |
 | bigsnpr | Existing R import | bigsnpr 1.12.21 declares GPL-3. This was an existing dependency; the compiled bigstatsr templates provide the concrete additional distribution issue in this refactor. |
 | Arrow | R import and C Data Interface ABI | Arrow 25.0.1 declares Apache-2.0. There is no direct libarrow C++ link in this implementation. Preserve applicable Apache notices for any copied material; the ABI avoids a C++ linking dependency, not license obligations. |
-| Original bigQTL material | `DESCRIPTION` and `LICENSE.md` | Currently CC BY 4.0. This does not relicense third-party GPL material or replace its conditions. |
+| Original bigQTL material | `DESCRIPTION`, `LICENSE.md`, `COPYING` | Current software and first-party documentation: GPL-3. Prior CC BY 4.0 grants remain effective. Third-party terms are retained, not replaced. |
 
 Version/license declarations above were checked in the installed packages'
 `DESCRIPTION` files, bigstatsr's installed headers, and rmio's `COPYRIGHTS`.
@@ -93,29 +97,33 @@ contain third-party components; the top-level GPL text is not a complete
 inventory of those dependencies. Tabix has its own MIT notices, and PLINK's
 applicable release licenses must be retained separately.
 
-## Proposed licensing change for maintainer review
+## Implemented licensing and release requirements
 
-1. Confirm authority for bigQTL's own contributions and the intended software
-   license. Prior CC BY 4.0 grants remain in effect; a new release cannot revoke
-   the rights already granted to recipients of older material.
-2. For the combined software, change `DESCRIPTION` to `License: GPL-3`, add the
-   full GPLv3 text as `COPYING`, and clearly describe the software/documentation
-   split if documentation remains CC BY 4.0. Do not apply a blanket CC label
-   to third-party covered code.
-3. Add a third-party provenance/notice file covering the bigstatsr/rmio compiled
-   headers and any FastQTL adaptations. Keep upstream GPL-3-or-later notices
-   on FastQTL-derived portions; choosing GPLv3 for the combination does not
-   erase upstream authorship or their original grant. Credit the original
-   FastQTL authors and the François Aguet reference fork as applicable.
-4. Document source and build requirements for binary releases, including exact
-   incorporated dependency versions and applicable MIT/Apache notices. Verify
-   source availability for any separately bundled reference executables.
-5. Rebuild the source archive and inspect the shipped files/metadata. Confirm
-   the selected licensing and provenance treatment with institutional counsel
-   before external binary distribution if there is uncertainty about ownership
-   or whether the source-informed routines constitute an adaptation.
+1. The maintainer authorized GPL-3 for the current package. Prior CC BY 4.0
+   grants remain effective; this release does not revoke rights already
+   granted to recipients of older material.
+2. `DESCRIPTION` declares `License: GPL-3`. The full GPLv3 text is in root
+   `COPYING` and `inst/COPYING`, so it is included in source and installed
+   packages. `LICENSE.md` explains scope and retained third-party terms.
+3. `src/scan.cpp` identifies the compiled bigstatsr/rmio contributions and
+   FastQTL permutation provenance; `src/permutation_stats.h` identifies the
+   source-informed beta/DF adaptations, original authors and exact reference
+   commit. Their original GPL-3-or-later grant is preserved. `src/arrow_output.h`
+   identifies the Apache-2.0 ABI declarations separately from bigQTL's GPLv3
+   buffer implementation. No numerical implementation is changed by these notices.
+4. `inst/COPYRIGHTS` and `inst/licenses/` retain provenance and applicable
+   upstream notices, including the FastQTL source notice, rmio/mio MIT notice,
+   Armadillo copyright notice, and Apache Arrow NOTICE/Apache-2.0 text.
+   These files are included in installed packages. The current supported
+   header-based integration is retained; no private bigstatsr entry-point
+   dependency or separately vendored bigstatsr/rmio headers are introduced.
+5. Binary release builders must still record the actual incorporated dependency
+   versions and arrange corresponding-source delivery and applicable notices.
+   This is a release responsibility, not something satisfied solely by a
+   `License` field. Any separately bundled benchmark executables need their
+   own matching source/notices; none are bundled in the R package.
 
-`GPL-3` is the proposed common version because bigstatsr and rmio declare
+`GPL-3` is the selected common version because bigstatsr and rmio declare
 GPL-3, while FastQTL permits version 3 or later. A permissive license for
 bigQTL's original contributions would not remove GPL obligations on the
 combined binary. Avoiding those obligations would require removing/replacing
@@ -123,8 +131,9 @@ the GPL-covered compiled code, obtaining suitable alternative permissions,
 and resolving any adapted FastQTL code; calling the fitter an independent
 implementation is not enough.
 
-No relicensing is performed by this audit. Creative Commons itself recommends
-software-specific licenses rather than CC licenses for program code.
+The authorized GPL-3 change is recorded here together with the original review.
+Creative Commons itself recommends software-specific licenses rather than CC
+licenses for program code.
 
 ## Primary sources
 

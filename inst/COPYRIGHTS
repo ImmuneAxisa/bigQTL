@@ -1,0 +1,116 @@
+bigQTL third-party provenance and notices
+========================================
+
+The combined bigQTL software is distributed under GNU GPL version 3;
+see COPYING. Third-party components retain the grants and notices below.
+The listed versions identify the reference sources audited for this refactor.
+Headers are used from installed dependencies through LinkingTo; they are
+not copied into bigQTL's source tree. Binary release builders should record
+the actual dependency versions and provide the applicable corresponding source.
+
+bigstatsr: regression and FBM accessors
+-------------------------------------
+Author: Florian Privé.
+Reference version: 1.6.2. License: GPL-3.
+Source: https://github.com/privefl/bigstatsr
+Versioned source:
+https://cran.r-project.org/src/contrib/Archive/bigstatsr/bigstatsr_1.6.2.tar.gz
+
+src/scan.cpp instantiates bigstatsr::univLinReg5 from univLinReg.hpp and
+uses the FBM, BMAcc, SubBMAcc and code256 accessor headers. The regression
+kernel and these accessors are provided by bigstatsr, not authored by bigQTL.
+The compiled header bodies are covered material even though the original
+headers remain in the dependency installation.
+
+rmio and mio: memory mapping
+----------------------------
+rmio author: Florian Privé. Reference version: 0.4.0. License: GPL-3.
+Source: https://github.com/privefl/rmio
+The bigstatsr FBM headers use rmio's mapping layer. The underlying mio code
+has a separate MIT grant. The full upstream notice, including the MIT
+copyright and permission text, is retained in licenses/rmio-COPYRIGHTS.txt.
+
+FastQTL: permutations and beta approximation
+-------------------------------------------
+Reference fork: https://github.com/francois-a/fastqtl (Francois Aguet).
+Reference commit: 3af620bac046b6e4ec06e26c95c7135e6d415c80.
+Relevant files: src/analysisPermutation.cpp, src/df.cpp and src/mle.cpp.
+
+src/scan.cpp and src/permutation_stats.h contain source-informed adaptations
+of the locus-wide permutation and beta-fitting procedures. This is not a
+clean-room claim. bigQTL adds FBM access/batching, joint conditioning, result
+streaming, status/degenerate-case handling and documented numerical guards.
+The beta fitter uses R math and a bigQTL C++ simplex implementation instead
+of the reference's GSL calls. No FastQTL/GSL library is linked by bigQTL.
+
+The original source notice is preserved as published (including the repeated
+author name):
+
+FastQTL: Fast and efficient QTL mapper for molecular phenotypes
+Copyright (C) 2015 Olivier DELANEAU, Alfonso BUIL, Emmanouil DERMITZAKIS & Olivier DELANEAU
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+The original FastQTL portions retain their GNU GPL version 3 or (at your
+option) any later version grant, and their no-warranty notice. The combined
+bigQTL software selects GPL version 3. See COPYING for the full GPLv3 text.
+The source-informed bigQTL adaptations/additions are identified in the
+C++ comments and were made on 2026-12-04.
+
+Method citation: Ongen et al. (2016), "Fast and efficient QTL mapper for
+thousands of molecular phenotypes", Bioinformatics, doi:10.1093/bioinformatics/btv722.
+The separately downloaded reference executable is a benchmark tool, not a
+runtime dependency or a binary bundled in the installed bigQTL package.
+
+Rcpp and RcppArmadillo
+---------------------
+Rcpp and the RcppArmadillo bridge are licensed under GPL version 2 or later;
+the combined software selects GPL version 3. Their headers are used from
+installed dependencies. Armadillo itself has separate Apache-2.0 terms.
+The upstream RcppArmadillo copyright and component notices are retained in
+licenses/RcppArmadillo-COPYRIGHTS.txt; Apache-2.0 is included in licenses/.
+Sources: https://github.com/RcppCore/Rcpp
+         https://github.com/RcppCore/RcppArmadillo
+
+Apache Arrow C Data Interface
+-----------------------------
+The ArrowSchema/ArrowArray ABI declarations in src/arrow_output.h follow
+Apache Arrow's cpp/src/arrow/c/abi.h (reference version 25.0.1, Apache-2.0).
+The upstream license notice is retained beside those declarations, and the
+full Apache-2.0 text and upstream NOTICE are included in
+licenses/Apache-2.0.txt and licenses/Arrow-NOTICE.txt.
+Source: https://github.com/apache/arrow
+Specification: https://arrow.apache.org/docs/format/CDataInterface.html
+
+Only the ABI declarations are reproduced here. The buffer ownership and
+batching implementation is bigQTL code. The upstream NOTICE is retained
+verbatim; its inventory also mentions components outside the declarations
+used by bigQTL. No libarrow C++ implementation is vendored or directly linked.
+The Arrow R package remains a separately installed dependency.
+
+PLINK: statistical definition reference
+---------------------------------------
+The pointwise EMP1 half-tie convention and squared-statistic tolerance follow
+the PLINK 1.9 qassoc mperm definition. This is a statistical reference, not a
+vendored PLINK routine or a linked PLINK library. The source reference is:
+https://github.com/chrchang/plink-ng/blob/66bc5af039e03c6a2df93ab518a5f59049125fd9/1.9/plink_assoc.c#L9080-L9116
+PLINK executables used in comparisons are downloaded and run separately.
+
+Scope
+-----
+These notices document the native refactor's source/header provenance; they
+do not replace licenses shipped with separately installed dependencies.
+The GPL license for bigQTL code does not automatically apply to users'
+phenotype/genotype inputs, generated association statistics or figures.
+Earlier CC BY 4.0 grants for prior bigQTL material remain effective.

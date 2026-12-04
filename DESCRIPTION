@@ -9,7 +9,7 @@ Description: Performs conditional cis-QTL analysis (stepwise conditioning
     correction and data preparation utilities (genotype PCA, phenotype PCA,
     RINT transformation). A native engine performs nominal and
     permutation-based cis-QTL mapping directly on file-backed matrices.
-License: CC BY 4.0
+License: GPL-3
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
 Imports:

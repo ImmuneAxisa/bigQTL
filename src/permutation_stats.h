@@ -1,3 +1,22 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// bigQTL permutation beta fitting. See COPYING and inst/COPYRIGHTS.
+//
+// Source-informed adaptations of FastQTL's effective-DF learning, beta moment
+// estimates and beta MLE, including the reference optimizer settings:
+// https://github.com/francois-a/fastqtl/tree/3af620bac046b6e4ec06e26c95c7135e6d415c80/src
+// Relevant upstream files: analysisPermutation.cpp, df.cpp and mle.cpp.
+// Original FastQTL copyright notice (preserved as published):
+// Copyright (C) 2015 Olivier DELANEAU, Alfonso BUIL, Emmanouil DERMITZAKIS & Olivier DELANEAU
+// Reference fork: Francois Aguet. FastQTL's original portions are licensed
+// under GNU GPL version 3 or (at your option) any later version. That grant
+// is preserved; the combined bigQTL software is distributed under GPLv3.
+//
+// This is not a clean-room implementation. bigQTL uses R math functions and
+// its own C++ simplex implementation instead of FastQTL's GSL calls, and adds
+// fit-status reporting and explicit degenerate-case handling. No GSL source
+// is vendored here. The simplex algorithm itself is standard Nelder-Mead.
+// bigQTL adaptations and additions: 2026-12-04.
+
 #ifndef BIGQTL_PERMUTATION_STATS_H
 #define BIGQTL_PERMUTATION_STATS_H
 

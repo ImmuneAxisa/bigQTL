@@ -1,3 +1,24 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// bigQTL native scans. See COPYING and inst/COPYRIGHTS for license/notices.
+//
+// Regression and FBM access provenance: bigstatsr (Florian Prive), GPL-3.
+// We instantiate univLinReg5 and the BMAcc/SubBMAcc/BMCode256Acc accessors
+// from the installed bigstatsr headers; these are not bigQTL implementations.
+// FBM memory mapping uses rmio (GPL-3), including mio (MIT).
+// https://github.com/privefl/bigstatsr (audited with version 1.6.2)
+// https://github.com/privefl/rmio (audited with version 0.4.0)
+//
+// Permutation methodology and source-informed adaptations: FastQTL,
+// GPL-3.0-or-later, francois-a/fastqtl at
+// 3af620bac046b6e4ec06e26c95c7135e6d415c80, src/analysisPermutation.cpp.
+// Original FastQTL copyright notice (preserved as published):
+// Copyright (C) 2015 Olivier DELANEAU, Alfonso BUIL, Emmanouil DERMITZAKIS & Olivier DELANEAU
+// Reference fork: Francois Aguet. Original upstream portions retain their
+// GPL-3-or-later grant; the combined bigQTL software is distributed under GPLv3.
+// bigQTL adds FBM batching, joint conditioning, streaming output and documented
+// numerical guards. Beta-fit provenance is detailed in permutation_stats.h.
+// bigQTL adaptations and additions: 2026-12-04.
+
 #include <bigstatsr/univLinReg.hpp>
 #include <R_ext/Rdynload.h>
 #include <R_ext/Visibility.h>
@@ -182,6 +203,8 @@ struct EmpiricalCutoffs {
 EmpiricalCutoffs empirical_cutoffs(const Candidate& candidate, double df) {
     // PLINK 1.9 qassoc mperm uses a tolerance of 2^-30 on the squared
     // Wald statistic. Convert the thresholds once to absolute correlations.
+    // Definition reference (not a vendored PLINK routine):
+    // https://github.com/chrchang/plink-ng/blob/66bc5af039e03c6a2df93ab518a5f59049125fd9/1.9/plink_assoc.c#L9080-L9116
     constexpr double epsilon = 1.0 / (1U << 30);
     const double squared_t = candidate.t * candidate.t;
     const auto to_correlation = [df](double statistic) {

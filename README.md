@@ -318,11 +318,16 @@ If you plan to open a pull request:
 - Create a branch from main, implement your changes, add tests (where possible), update documentation and vignettes, and open a PR describing the change and rationale.
 
 License & citation
-- See the LICENSE file in the repository for licensing details.
+- bigQTL is distributed under GNU GPL version 3. See [LICENSE.md](LICENSE.md)
+  and the full license in [COPYING](COPYING). Third-party provenance and
+  retained notices are in [inst/COPYRIGHTS](inst/COPYRIGHTS).
 - When using results from bigQTL in publications, please cite the repository and include appropriate method description (e.g., eigenMT and Ledoit–Wolf shrinkage references).
 
 Acknowledgements & References
 - bigstatsr / bigsnpr — file-backed matrices and genotype utilities
+- FastQTL (Ongen et al. 2016), including the François Aguet reference fork —
+  locus-wide permutations and beta approximation; source-informed adaptations
+  are acknowledged in the C++ files and third-party notices
 - eigenMT — multiple-testing correction approach for cis-QTL mapping
 - Ledoit & Wolf — shrinkage covariance estimator
 
@@ -340,7 +345,6 @@ timings. It builds from bundled evidence without downloading data or running
 external tools. After installing a built package, open it with
 `vignette("qtl-validation", package = "bigQTL")`.
 
-The [licensing review](docs/plans/licensing-review.md) records FastQTL
-provenance and the GPL-3 distribution requirements arising from the compiled
-bigstatsr/rmio code. It recommends a GPL-3 software release with appropriate
-notices; the project's license declaration has not been changed by that review.
+The [licensing review](docs/plans/licensing-review.md) records the adopted
+GPL-3 licensing, FastQTL provenance, compiled bigstatsr/rmio contributions,
+and source-distribution requirements. Earlier CC BY 4.0 grants remain effective.
