@@ -9,8 +9,8 @@ bigQTL(
   bigsnp,
   pheno_coord,
   design_base,
-  n_pheno_pcs = 0,
-  n_geno_pcs = 0,
+  n_pheno_pcs = 5,
+  n_geno_pcs = 5,
   exclude_pheno_names = NULL,
   ...
 )
@@ -25,10 +25,10 @@ bigQTL(
 \item{design_base}{Data frame with covariates; row names = sample IDs}
 
 \item{n_pheno_pcs}{Number of phenotype PCs to compute and add as covariates
-(default 0)}
+(default 5)}
 
 \item{n_geno_pcs}{Number of genotype PCs to compute and add as covariates
-(default 0)}
+(default 5)}
 
 \item{exclude_pheno_names}{Character vector of phenotype names to exclude
 from phenotype PCA (e.g. sex-chromosome phenotypes). Default NULL.}

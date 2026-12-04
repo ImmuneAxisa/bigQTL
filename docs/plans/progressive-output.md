@@ -19,11 +19,12 @@ when a single locus is larger. Each nonempty file-backed batch creates a
 Parquet part in
 
 ```text
-<output_dir>/fastqtl/nominal/chromosome=<URL-encoded chromosome>/round=<round>/part-*.parquet
+<output_dir>/fastqtl/<analysis>/chromosome=<URL-encoded chromosome>/round=<round>/part-*.parquet
 <output_dir>/fastqtl/lead.parquet
 ```
 
-The writer publishes each part after completing its Parquet write. A failed
+The analysis directory is `nominal` for a marginal scan or `stepwise` and
+`allbutone` for conditional analyses. The writer publishes each part after completing its Parquet write. A failed
 write aborts the scan and removes its temporary file. Earlier completed files
 can remain in the output directory. Successful scans return a lazy Arrow
 Dataset when there are SNP rows, plus the compact lead table and metadata.
@@ -33,8 +34,8 @@ results. Sort collected rows explicitly when their order matters.
 The nominal schema includes phenotype ID, chromosome, SNP ID, effect, standard
 error, t statistic, p-value and round. Permutation mode adds residual Pearson
 correlation, EMP1, the beta-adjusted p-value and EMP2. Lead Storey q-values use
-the eligible phenotype family across chromosomes for each round and drive
-conditional round selection.
+the eligible phenotype family across chromosomes for each round.
+Conditional selection uses the nominal p-value threshold.
 
 With `output_dir = NULL`, the scan retains the SNP results for an in-memory
 data frame. With `return_nominal = FALSE`, it returns a lead summary without

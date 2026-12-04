@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -84,6 +85,8 @@ inline Owned<ArrowSchema> schema(const char* format, const char* name) {
 struct StringColumn {
     std::vector<int32_t> offsets{0};
     std::vector<char> values;
+    std::vector<uint8_t> valid;
+    int64_t missing = 0;
     std::array<const void*, 3> buffers{};
 
     bool fits(std::string_view value) const {
@@ -91,17 +94,26 @@ struct StringColumn {
             values.size();
     }
 
-    void append(std::string_view value) {
+    void append(std::string_view value, bool is_valid = true) {
+        const auto row = length();
+        if (!is_valid) {
+            ++missing;
+            if (valid.empty()) valid.resize(row / 8 + 1, 0xff);
+        }
+        if (!valid.empty()) {
+            if (static_cast<size_t>(row / 8) == valid.size()) valid.push_back(0xff);
+            if (!is_valid) valid[row / 8] &= ~(1U << (row % 8));
+        }
         values.insert(values.end(), value.begin(), value.end());
         offsets.push_back(static_cast<int32_t>(values.size()));
     }
 
     void prepare() {
-        buffers = {nullptr, offsets.data(), values.data()};
+        buffers = {valid.empty() ? nullptr : valid.data(), offsets.data(), values.data()};
     }
 
     int64_t length() const { return offsets.size() - 1; }
-    int64_t null_count() const { return 0; }
+    int64_t null_count() const { return missing; }
 };
 
 template <typename T>
@@ -146,6 +158,13 @@ Owned<ArrowArray> export_column(Column&& source) {
     return data;
 }
 
+struct Context {
+    std::string analysis = "nominal";
+    int round = 0;
+    int indep = NA_INTEGER;
+    std::string conditioning_snps;
+};
+
 class Rows {
     static constexpr std::array<const char*, 3> string_names{"pheno", "chromosome", "snp"};
     static constexpr std::array<const char*, 8> double_names{
@@ -154,7 +173,8 @@ class Rows {
 
     std::array<StringColumn, 3> strings;
     std::array<FixedColumn<double>, 8> doubles;
-    FixedColumn<int32_t> rounds;
+    FixedColumn<int32_t> rounds, steps, independent;
+    StringColumn analyses, conditioning;
 
     struct StructArray : Children<ArrowArray> {
         const void* validity = nullptr;
@@ -165,21 +185,31 @@ public:
 
     size_t size() const { return rounds.values.size(); }
 
-    bool fits(std::string_view pheno, std::string_view chromosome, std::string_view snp) const {
-        return strings[0].fits(pheno) && strings[1].fits(chromosome) && strings[2].fits(snp);
+    bool fits(std::string_view pheno, std::string_view chromosome, std::string_view snp,
+              const Context& context, bool conditional) const {
+        return strings[0].fits(pheno) && strings[1].fits(chromosome) && strings[2].fits(snp) &&
+            (!conditional || (analyses.fits(context.analysis) &&
+                              conditioning.fits(context.conditioning_snps)));
     }
 
     void append(std::string_view pheno, std::string_view chromosome, std::string_view snp,
-                int32_t round, const Statistics& stats, bool permutation) {
+                const Context& context, const Statistics& stats, bool permutation,
+                bool conditional) {
         strings[0].append(pheno);
         strings[1].append(chromosome);
         strings[2].append(snp);
-        rounds.append(round);
+        rounds.append(context.round);
+        if (conditional) {
+            analyses.append(context.analysis);
+            steps.append(context.round);
+            independent.append(context.indep, context.indep != NA_INTEGER);
+            conditioning.append(context.conditioning_snps, !context.conditioning_snps.empty());
+        }
         const size_t n_stats = permutation ? doubles.size() : 4;
         for (size_t j = 0; j < n_stats; ++j) doubles[j].append(stats[j], !std::isnan(stats[j]));
     }
 
-    Rcpp::List export_batch(bool permutation) {
+    Rcpp::List export_batch(bool permutation, bool conditional) {
         auto children = std::make_unique<StructArray>();
         auto fields = std::make_unique<Children<ArrowSchema>>();
         const auto add = [&](auto& column, const char* type, const char* name) {
@@ -194,6 +224,12 @@ public:
             add(doubles[j], "g", double_names[j]);
         }
         if (!permutation) add(rounds, "i", "round");
+        if (conditional) {
+            add(analyses, "u", "analysis");
+            add(steps, "i", "step");
+            add(independent, "i", "indep");
+            add(conditioning, "u", "conditioning_snps");
+        }
 
         auto array = Owned<ArrowArray>(
             new ArrowArray{length, 0, 0, 1, static_cast<int64_t>(children->pointers.size()),
@@ -219,16 +255,20 @@ class Output {
     const Rcpp::CharacterVector phenotypes;
     const Rcpp::CharacterVector chromosomes;
     const Rcpp::CharacterVector snps;
-    const int round;
+    Context context;
     const int max_rows;
     const bool permutation;
+    const bool conditional;
     const Rcpp::RObject sink;
     std::vector<Rcpp::List> batches;
     Rows rows;
 
     void flush() {
         if (!rows.size()) return;
-        const auto batch = rows.export_batch(permutation);
+        auto batch = rows.export_batch(permutation, conditional);
+        batch.push_back(context.analysis, "analysis");
+        batch.push_back(context.round, "round");
+        batch.push_back(context.indep, "indep");
         rows = Rows{};
         if (sink.isNULL()) {
             batches.push_back(batch);
@@ -252,17 +292,44 @@ class Output {
 
 public:
     Output(const Rcpp::List& options, size_t phenotypes_count, size_t snp_count,
-           bool permutation)
+           bool permutation, bool conditional)
         : phenotypes(options["phenotype_ids"]), chromosomes(options["chromosomes"]),
-          snps(options["snp_ids"]), round(Rcpp::as<int>(options["round"])),
+          snps(options["snp_ids"]),
+          context{"nominal", Rcpp::as<int>(options["round"]), NA_INTEGER, {}},
           max_rows(Rcpp::as<int>(options["max_rows"])), permutation(permutation),
+          conditional(conditional),
           sink(options["sink"]) {
         if (static_cast<size_t>(phenotypes.size()) != phenotypes_count ||
             static_cast<size_t>(chromosomes.size()) != phenotypes_count ||
-            static_cast<size_t>(snps.size()) != snp_count || round < 0 || max_rows < 1 ||
+            static_cast<size_t>(snps.size()) != snp_count || context.round < 0 || max_rows < 1 ||
             (!sink.isNULL() && !Rf_isFunction(sink))) {
             Rcpp::stop("Invalid Arrow output metadata.");
         }
+    }
+
+    const Context& current_context() const { return context; }
+
+    void set_context(Context next) {
+        if (context.round != next.round || context.analysis != next.analysis ||
+            context.indep != next.indep || context.conditioning_snps != next.conditioning_snps) {
+            flush();
+            context = std::move(next);
+        }
+    }
+
+    std::string conditioning_label(const std::vector<size_t>& indices) const {
+        const StringAccess access;
+        std::string label;
+        for (const size_t index : indices) {
+            if (!label.empty()) label += ';';
+            label += access.utf8(STRING_ELT(snps, index));
+        }
+        return label;
+    }
+
+    std::string phenotype_label(size_t index) const {
+        const StringAccess access;
+        return std::string(access.utf8(STRING_ELT(phenotypes, index)));
     }
 
     void append(size_t phenotype, int snp, const Rows::Statistics& stats) {
@@ -276,8 +343,8 @@ public:
                 const auto pheno = access.utf8(pheno_id);
                 const auto chr = access.utf8(chromosome);
                 const auto variant = access.utf8(snp_id);
-                if (rows.fits(pheno, chr, variant)) {
-                    rows.append(pheno, chr, variant, round, stats, permutation);
+                if (rows.fits(pheno, chr, variant, context, conditional)) {
+                    rows.append(pheno, chr, variant, context, stats, permutation, conditional);
                     break;
                 }
             }

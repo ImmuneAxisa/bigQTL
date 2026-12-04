@@ -216,6 +216,9 @@ struct Result {
     Index n_tested = 0;
     int lead = -1;
     const char* status = "empty_cis";
+    bool permutations_prepared = false;
+    int exceedances = NA_INTEGER;
+    PermutationBetaFit permutation_fit{NA_REAL, NA_REAL, NA_REAL, NA_REAL, NA_REAL, "no_fit"};
 };
 
 struct Scan {
@@ -234,18 +237,29 @@ struct Scan {
     Index fit_chunk;
     double df;
     bool return_nominal;
+    bool conditioning_enabled;
+
+    Scan with_basis(const Values& design_basis, Index permutations) const {
+        const double residual_df = static_cast<double>(grows.size()) -
+            design_basis.size() / grows.size() - 1;
+        return {genotype, phenotype, fit_rows, grows, prows, columns, positions, design_basis,
+                quantiles, fixed_perms, permutations, perm_batch, fit_chunk, residual_df,
+                return_nominal, conditioning_enabled};
+    }
 
     void fit(const Task& task, Result& result, int cores, const arma::mat& design) const {
         const Index n = grows.size();
-        const auto candidate_in_window = [&](Index j) {
-            return std::find(task.conditioning.begin(), task.conditioning.end(), columns[j]) ==
-                task.conditioning.end();
-        };
-        for (Index j = task.begin; j < task.end; ++j) {
-            if ((j - task.begin) % max_fit_chunk == 0) Rcpp::checkUserInterrupt();
-            if (candidate_in_window(j)) ++result.n_cis;
-        }
+        result.n_cis = task.end - task.begin;
         if (!result.n_cis) return;
+
+        if (df <= 0) {
+            result.status = "no_residual_df";
+            if (return_nominal) {
+                for (Index j = task.begin; j < task.end; ++j)
+                    result.candidates.emplace_back(columns[j] + 1, j - task.begin);
+            }
+            return;
+        }
 
         Values y(n), dosage(n);
         phenotype.read(task.phenotype, prows, y);
@@ -253,26 +267,22 @@ struct Scan {
             Indices order(n);
             rank_normalize(y, order, quantiles);
         }
-        for (const Index col : task.conditioning) {
-            genotype.read(col, grows, dosage);
-            center(dosage);
-            center(y);
-            const double ss = norm2(dosage);
-            if (ss > 0) {
-                const double slope = dot(y.data(), dosage.data(), n) / ss;
-                for (Index i = 0; i < n; ++i) y[i] -= slope * dosage[i];
-            }
-        }
         center(y);
         Values observed(y);
         const double yy = project(observed, basis);
         if (!(yy > 0 && std::isfinite(yy))) {
             result.status = "constant_phenotype";
+            if (conditioning_enabled && return_nominal) {
+                for (Index j = task.begin; j < task.end; ++j)
+                    result.candidates.emplace_back(columns[j] + 1, j - task.begin);
+            }
             return;
         }
         if (n_perm) result.scales.resize(task.end - task.begin);
         if (return_nominal) result.candidates.reserve(result.n_cis);
         double best = -1;
+        double best_p = std::numeric_limits<double>::infinity();
+        Index best_column = genotype.ncol();
         double best_distance = std::numeric_limits<double>::infinity();
         // Keep one bounded chunk so interrupts are serviced while scanning wide
         // cis windows. Matrix inputs are read directly from the FBM in each fit.
@@ -285,10 +295,7 @@ struct Scan {
             Rcpp::checkUserInterrupt();
             chunk.clear();
             const Index end = begin + std::min(fit_chunk, task.end - begin);
-            for (Index j = begin; j < end; ++j) {
-                if (candidate_in_window(j)) chunk.push_back(j);
-            }
-            if (chunk.empty()) continue;
+            for (Index j = begin; j < end; ++j) chunk.push_back(j);
             Rcpp::IntegerVector fit_columns(chunk.size());
             for (Index k = 0; k < chunk.size(); ++k) fit_columns[k] = columns[chunk[k]] + 1;
             const auto fits = genotype.fit(fit_rows, fit_columns, design, phenotype_view, fit_cores);
@@ -296,6 +303,11 @@ struct Scan {
             for (Index k = 0; k < chunk.size(); ++k) {
                 const Index j = chunk[k], col = columns[j];
                 Candidate candidate(static_cast<int>(col + 1), static_cast<int>(j - task.begin));
+                if (std::find(task.conditioning.begin(), task.conditioning.end(), col) !=
+                    task.conditioning.end()) {
+                    if (return_nominal) result.candidates.push_back(candidate);
+                    continue;
+                }
                 double beta = betas[k], se = errors[k];
                 const double term = beta * beta + se * se * df;
                 // The fitted and residual sums of squares add to yy.
@@ -332,8 +344,15 @@ struct Scan {
                     const double absolute = n_perm ? std::abs(candidate.cor) : candidate.t;
                     const double distance = std::max({task.interval_start - positions[j], 0.0,
                                                       positions[j] - task.interval_end});
-                    if (absolute > best || (absolute == best && distance < best_distance)) {
+                    const double p = conditioning_enabled ?
+                        2 * R::pt(candidate.t, df, false, false) : 0;
+                    const bool better = conditioning_enabled ?
+                        p < best_p || (p == best_p && col < best_column) :
+                        absolute > best || (absolute == best && distance < best_distance);
+                    if (better) {
                         best = absolute;
+                        best_p = p;
+                        best_column = col;
                         best_distance = distance;
                         if (return_nominal) {
                             result.lead = static_cast<int>(result.candidates.size());
@@ -354,7 +373,8 @@ struct Scan {
         result.status = "ok";
     }
 
-    void permute(const Task& task, Result& result, const std::atomic<bool>& stop) const {
+    void permute(const Task& task, Result& result, const std::atomic<bool>& stop,
+                 bool check_interrupt = false) const {
         if (result.lead < 0) return;
         const Index n = grows.size();
         result.maxima.resize(n_perm);
@@ -363,6 +383,7 @@ struct Scan {
         Indices order(fixed_perms == nullptr ? n : 0);
         std::mt19937 engine(task.seed);
         for (Index first_perm = 0; first_perm < n_perm; first_perm += perm_batch) {
+            if (check_interrupt) Rcpp::checkUserInterrupt();
             const Index batch = std::min(n_perm - first_perm, perm_batch);
             for (Index b = 0; b < batch; ++b) {
                 if (stop.load(std::memory_order_relaxed)) return;
@@ -385,6 +406,8 @@ struct Scan {
             }
             Index candidate_index = 0;
             for (Index j = task.begin; j < task.end; ++j) {
+                if (check_interrupt && (j - task.begin) % max_fit_chunk == 0)
+                    Rcpp::checkUserInterrupt();
                 if (stop.load(std::memory_order_relaxed)) return;
                 const Index offset = j - task.begin;
                 const bool tracked = candidate_index < result.candidates.size() &&
@@ -447,17 +470,26 @@ bigqtl_arrow::Rows::Statistics variant_statistics(
     return stats;
 }
 
-Rcpp::List export_gene(Result& result, Index index, double df, bool permutation,
-                       bool return_nominal, bigqtl_arrow::Output& output) {
-    int exceedances = NA_INTEGER;
-    PermutationBetaFit fit{NA_REAL, NA_REAL, NA_REAL, NA_REAL, NA_REAL, "no_fit"};
-    if (result.lead >= 0 && !result.maxima.empty()) {
+Rcpp::IntegerVector one_based(const Indices& columns) {
+    Rcpp::IntegerVector output(columns.size());
+    std::transform(columns.begin(), columns.end(), output.begin(),
+                   [](Index column) { return static_cast<int>(column + 1); });
+    return output;
+}
+
+Rcpp::List export_gene(Result& result, Index index, double df, Index n_perm,
+                       bool permutation, bool return_nominal, bigqtl_arrow::Output& output,
+                       const Indices& conditioning) {
+    auto& fit = result.permutation_fit;
+    if (!result.permutations_prepared && result.lead >= 0 && !result.maxima.empty()) {
         const double lead = std::abs(result.candidates[result.lead].cor);
         const double cutoff = lead - 8 * std::numeric_limits<double>::epsilon() * lead;
-        exceedances = std::count_if(result.maxima.begin(), result.maxima.end(),
-                                    [cutoff](double maximum) { return maximum >= cutoff; });
-        fit = fit_permutation_beta(lead, result.maxima, df, result.n_cis);
+        result.exceedances = std::count_if(result.maxima.begin(), result.maxima.end(),
+                                          [cutoff](double maximum) { return maximum >= cutoff; });
+        fit = fit_permutation_beta(lead, result.maxima, df,
+                                   conditioning.empty() ? result.n_cis : result.n_tested);
         std::sort(result.maxima.begin(), result.maxima.end());
+        result.permutations_prepared = true;
     }
 
     const int n = result.lead < 0 ? 0 : 1;
@@ -501,7 +533,7 @@ Rcpp::List export_gene(Result& result, Index index, double df, bool permutation,
         Rcpp::_["p"] = p,
         Rcpp::_["lead"] = n ? 1 : NA_INTEGER,
         Rcpp::_["status"] = result.status,
-        Rcpp::_["exceedances"] = exceedances,
+        Rcpp::_["exceedances"] = result.exceedances,
         Rcpp::_["n_cis"] = static_cast<int>(result.n_cis),
         Rcpp::_["n_tested"] = static_cast<int>(result.n_tested),
         Rcpp::_["effective_df"] = fit.effective_df, Rcpp::_["shape1"] = fit.shape1,
@@ -513,7 +545,154 @@ Rcpp::List export_gene(Result& result, Index index, double df, bool permutation,
         summary.push_back(p_beta_snp, "p_beta_snp");
         summary.push_back(p_emp2, "p_emp2");
     }
+    const auto& context = output.current_context();
+    summary.push_back(static_cast<int>(index + 1), "phenotype_index");
+    summary.push_back(context.analysis, "analysis");
+    summary.push_back(context.round, "round");
+    summary.push_back(context.indep, "indep");
+    const Rcpp::CharacterVector label = context.conditioning_snps.empty() ?
+        Rcpp::CharacterVector::create(NA_STRING) :
+        Rcpp::CharacterVector::create(context.conditioning_snps);
+    summary.push_back(label, "conditioning_snps");
+    summary.push_back(static_cast<int>(n_perm), "n_perm");
+    summary.push_back(one_based(conditioning), "conditioning_indices");
     return summary;
+}
+
+Values augmented_basis(const Scan& scan, const Indices& conditioning) {
+    Values basis(scan.basis);
+    const Index n = scan.grows.size();
+    Values dosage(n);
+    const double tolerance = 8 * n * std::numeric_limits<double>::epsilon();
+    for (const Index column : conditioning) {
+        Rcpp::checkUserInterrupt();
+        scan.genotype.read(column, scan.grows, dosage);
+        center(dosage);
+        const double original = norm2(dosage);
+        // Reorthogonalized modified Gram-Schmidt retains the orthonormal base
+        // design and identifies conditioning columns already in its span.
+        project(dosage, basis);
+        const double residual = project(dosage, basis);
+        if (!(residual > original * tolerance * tolerance && std::isfinite(residual))) continue;
+        const double scale = 1 / std::sqrt(residual);
+        for (const double value : dosage) basis.push_back(value * scale);
+    }
+    return basis;
+}
+
+struct ConditioningOptions {
+    bool enabled = false;
+    bool allbutone = false;
+    bool permute = false;
+    int max_steps = 0;
+    double threshold = 0;
+
+    explicit ConditioningOptions(const Rcpp::List& options) {
+        if (!options.containsElementNamed("conditioning")) return;
+        const Rcpp::List settings(options["conditioning"]);
+        enabled = Rcpp::as<bool>(settings["enabled"]);
+        if (!enabled) return;
+        allbutone = Rcpp::as<bool>(settings["allbutone"]);
+        permute = Rcpp::as<bool>(settings["permute"]);
+        max_steps = Rcpp::as<int>(settings["max_steps"]);
+        threshold = Rcpp::as<double>(settings["pval_threshold"]);
+        if (max_steps < 0 || !std::isfinite(threshold) || threshold < 0 || threshold > 1)
+            Rcpp::stop("Invalid stepwise threshold or maximum step count.");
+    }
+};
+
+Rcpp::List conditional_scan(const Scan& initial, std::vector<Task>& tasks, int cores,
+                            const ConditioningOptions& options, bigqtl_arrow::Output& output) {
+    std::vector<Rcpp::List> summaries;
+    Rcpp::List signals(tasks.size());
+    const std::atomic<bool> stop(false);
+    const Index n = initial.grows.size();
+    const Index conditional_perms = options.permute ? initial.n_perm : 0;
+    const auto fit_stage = [&](const Scan& scan, const Task& task, Result& result) {
+        const arma::mat design(scan.basis.data(), n, scan.basis.size() / n);
+        scan.fit(task, result, cores, design);
+    };
+    const auto finish_permutations = [&](const Scan& scan, const Task& task, Result& result) {
+        if (!scan.n_perm) return;
+        scan.permute(task, result, stop, true);
+        // Only maxima and counts are needed when exporting a reused fit.
+        Values{}.swap(result.scales);
+        Values{}.swap(result.y);
+    };
+    const auto emit = [&](Index index, const Task& task, Result& result, Index n_perm, double df,
+                          const char* analysis, int round, int indep) {
+        output.set_context({analysis, round, indep, output.conditioning_label(task.conditioning)});
+        summaries.push_back(export_gene(result, index, df, n_perm, initial.n_perm != 0,
+                                        initial.return_nominal, output, task.conditioning));
+    };
+    const auto passing = [&](const Result& result, double df) {
+        return result.lead >= 0 &&
+            2 * R::pt(result.candidates[result.lead].t, df, false, false) < options.threshold;
+    };
+    for (Index i = 0; i < tasks.size(); ++i) {
+        Rcpp::checkUserInterrupt();
+        Task& task = tasks[i];
+        Indices selected = task.conditioning;
+        bool advanced;
+        {
+            const Values basis = augmented_basis(initial, task.conditioning);
+            const Scan scan = initial.with_basis(basis, initial.n_perm);
+            Result result;
+            fit_stage(scan, task, result);
+            finish_permutations(scan, task, result);
+            emit(i, task, result, scan.n_perm, scan.df, "stepwise", 0, NA_INTEGER);
+            advanced = passing(result, scan.df);
+            if (advanced) selected.push_back(result.candidates[result.lead].column - 1);
+        }
+
+        Result last_passing;
+        double last_df = 0;
+        for (Index step = 1; advanced && step <= static_cast<Index>(options.max_steps); ++step) {
+            task.conditioning = selected;
+            const Values basis = augmented_basis(initial, task.conditioning);
+            const Scan scan = initial.with_basis(basis, conditional_perms);
+            Result result;
+            fit_stage(scan, task, result);
+            advanced = passing(result, scan.df);
+            if (!advanced) break;
+
+            finish_permutations(scan, task, result);
+            emit(i, task, result, scan.n_perm, scan.df, "stepwise", step, NA_INTEGER);
+            selected.push_back(result.candidates[result.lead].column - 1);
+            if (options.allbutone) {
+                last_passing = std::move(result);
+                last_df = scan.df;
+            }
+        }
+        if (advanced) {
+            Rcpp::warning("max_steps (%d) reached for %s; stopping stepwise conditioning",
+                          options.max_steps, output.phenotype_label(i).c_str());
+        }
+        signals[i] = one_based(selected);
+
+        if (!options.allbutone || selected.size() < 2) continue;
+        for (Index omit = 0; omit < selected.size(); ++omit) {
+            task.conditioning = selected;
+            task.conditioning.erase(task.conditioning.begin() + omit);
+            const int round = static_cast<int>(task.conditioning.size());
+            const int indep = static_cast<int>(omit + 1);
+            if (omit + 1 == selected.size() && last_passing.lead >= 0) {
+                emit(i, task, last_passing, conditional_perms, last_df, "allbutone", round, indep);
+            } else {
+                const Values basis = augmented_basis(initial, task.conditioning);
+                const Scan scan = initial.with_basis(basis, conditional_perms);
+                Result result;
+                fit_stage(scan, task, result);
+                finish_permutations(scan, task, result);
+                emit(i, task, result, scan.n_perm, scan.df, "allbutone", round, indep);
+            }
+        }
+    }
+    Rcpp::List leads(summaries.size());
+    std::copy(summaries.begin(), summaries.end(), leads.begin());
+    auto result = output.finish(leads);
+    result.push_back(signals, "signals");
+    return result;
 }
 
 } // namespace
@@ -548,6 +727,8 @@ extern "C" SEXP bigqtl_scan(
     if (!std::all_of(basis.cbegin(), basis.cend(), [](double value) { return std::isfinite(value); }))
         Rcpp::stop("Non-finite design basis.");
 
+    const Rcpp::List output_options(output_);
+    const ConditioningOptions conditioning_options(output_options);
     const int n_perm = Rcpp::as<int>(n_perm_);
     const bool return_nominal = Rcpp::as<bool>(return_nominal_);
     const int threads = Rcpp::as<int>(threads_);
@@ -575,7 +756,7 @@ extern "C" SEXP bigqtl_scan(
     }
     std::vector<Task> tasks;
     tasks.reserve(count);
-    Index max_window = 0;
+    Index max_window = 0, initial_conditions = 0;
     for (Index i = 0; i < count; ++i) {
         Index begin = 0, end = 0;
         if (first[i] <= last[i]) {
@@ -588,6 +769,7 @@ extern "C" SEXP bigqtl_scan(
         tasks.push_back({pheno_columns[i], begin, end, static_cast<unsigned int>(seeds[i]),
                          intervals(i, 0), intervals(i, 1),
                          indices(conditioning[i], genotype.ncol())});
+        initial_conditions = std::max(initial_conditions, tasks.back().conditioning.size());
     }
     Values quantiles;
     if (Rcpp::as<bool>(rint_)) {
@@ -600,6 +782,11 @@ extern "C" SEXP bigqtl_scan(
     }
 
     const Index bytes = static_cast<Index>(budget);
+    const bool joint = conditioning_options.enabled || initial_conditions != 0;
+    const Index additional_rank = initial_conditions + (conditioning_options.enabled ?
+        static_cast<Index>(conditioning_options.max_steps) + 1 : 0);
+    const Index max_rank = rank + std::min({n - rank, additional_rank,
+                                            max_window + initial_conditions});
     const Index perm_count = static_cast<Index>(n_perm);
     const Index values_per_sample = 7 * sizeof(double) + sizeof(Index);
     const Index bytes_per_variant = sizeof(double) + (return_nominal ? sizeof(std::uint32_t) : 0);
@@ -608,10 +795,14 @@ extern "C" SEXP bigqtl_scan(
             bytes_per_variant)
         Rcpp::stop("Sample count or cis window exceeds the supported scratch size.");
     const Index per_column = n * sizeof(double);
-    const Index per_fit_thread = per_column + rank * sizeof(double);
-    const Index fit_workspace = 4 * per_column + rank * sizeof(double);
+    const Index per_fit_thread = per_column + max_rank * sizeof(double);
+    if (joint && max_rank > (bytes / per_column) / 2)
+        Rcpp::stop("block_bytes is too small for the joint conditioning design.");
+    const Index joint_workspace = joint ? 2 * max_rank * per_column : 0;
+    const Index fit_workspace = 4 * per_column + max_rank * sizeof(double) + joint_workspace;
     const Index one_fit = fit_workspace + per_fit_thread + fit_column_bytes;
-    const Index one_perm_batch = 4 * per_column + n * sizeof(Index);
+    const Index one_perm_batch = 4 * per_column + n * sizeof(Index) +
+        (joint ? max_rank * per_column : 0);
     const Index variant_scratch = n_perm ? max_window * bytes_per_variant +
         (return_nominal ? 0 : sizeof(std::uint32_t)) : 0;
     const Index sample_minimum = n_perm ? std::max(one_fit, one_perm_batch) : one_fit;
@@ -621,14 +812,15 @@ extern "C" SEXP bigqtl_scan(
         Rcpp::stop("block_bytes is too small for one FBM scan and the permutation fit.");
     const Index maxima_bytes = count ? perm_count * sizeof(double) : 0;
     const Index minimum = count ? sample_minimum + variant_scratch + maxima_bytes : 0;
-    const Index workers = n_perm && count ? std::min({count, static_cast<Index>(threads),
-                                           (bytes - maxima_bytes) / minimum}) : 0;
+    const Index workers = n_perm && count ? std::min({
+        count, joint ? Index{1} : static_cast<Index>(threads),
+        (bytes - maxima_bytes) / minimum}) : 0;
     const Index fit_bytes = workers ? (bytes - maxima_bytes) / workers - variant_scratch : bytes;
     const Index perm_batch = workers ? std::min(perm_count,
         (fit_bytes - maxima_bytes - (one_perm_batch - per_column)) / per_column) : 0;
     Index cores = 1;
 #ifdef _OPENMP
-    if (!n_perm && count) cores = std::min({static_cast<Index>(threads), max_fit_chunk,
+    if ((!n_perm || joint) && count) cores = std::min({static_cast<Index>(threads), max_fit_chunk,
         (fit_bytes - fit_workspace - fit_column_bytes) / per_fit_thread});
 #endif
     const Index fit_chunk = count ? std::min(max_fit_chunk,
@@ -636,16 +828,38 @@ extern "C" SEXP bigqtl_scan(
     const double df = n - rank - 1;
     const Scan scan{genotype, phenotype, fit_rows, grows, prows, columns, positions, basis, quantiles,
                     fixed_perms, perm_count, perm_batch, fit_chunk, df,
-                    return_nominal};
+                    return_nominal, conditioning_options.enabled};
+
+    bigqtl_arrow::Output output(output_options, count, genotype.ncol(), n_perm != 0,
+                                 conditioning_options.enabled);
+    if (conditioning_options.enabled)
+        return conditional_scan(scan, tasks, static_cast<int>(cores), conditioning_options, output);
+    if (initial_conditions) {
+        Rcpp::List leads(count);
+        const std::atomic<bool> stop(false);
+        for (Index i = 0; i < count; ++i) {
+            Rcpp::checkUserInterrupt();
+            const Values augmented = augmented_basis(scan, tasks[i].conditioning);
+            const Index joint_rank = augmented.size() / n;
+            const arma::mat joint_design(augmented.data(), n, joint_rank);
+            const Scan fixed_scan = scan.with_basis(augmented, perm_count);
+            Result result;
+            fixed_scan.fit(tasks[i], result, static_cast<int>(cores), joint_design);
+            if (n_perm) fixed_scan.permute(tasks[i], result, stop, true);
+            leads[i] = export_gene(result, i, fixed_scan.df, n_perm, n_perm != 0, return_nominal,
+                                   output, tasks[i].conditioning);
+        }
+        return output.finish(leads);
+    }
 
     const arma::mat design(basis.data(), n, rank, false, true);
     Rcpp::List leads(count);
-    bigqtl_arrow::Output output(Rcpp::List(output_), count, genotype.ncol(), n_perm != 0);
     if (!n_perm) {
         for (Index i = 0; i < count; ++i) {
             Result result;
             scan.fit(tasks[i], result, static_cast<int>(cores), design);
-            leads[i] = export_gene(result, i, df, false, return_nominal, output);
+            leads[i] = export_gene(result, i, df, 0, false, return_nominal, output,
+                                   tasks[i].conditioning);
         }
         return output.finish(leads);
     }
@@ -706,8 +920,8 @@ extern "C" SEXP bigqtl_scan(
                                             });
             if (ready != slots.end()) {
                 lock.unlock();
-                leads[finished] = export_gene(ready->result, finished, df, true,
-                                              return_nominal, output);
+                leads[finished] = export_gene(ready->result, finished, df, n_perm, true,
+                                              return_nominal, output, tasks[finished].conditioning);
                 lock.lock();
                 ready->result = Result{};
                 ready->ready = false;

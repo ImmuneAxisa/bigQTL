@@ -14,10 +14,10 @@ fastqtl_output_open <- function(output_dir) {
   output
 }
 
-fastqtl_output_write_batch <- function(output, chromosome, round, batch) {
+fastqtl_output_write_batch <- function(output, chromosome, round, batch, analysis = "nominal") {
   output$next_file <- output$next_file + 1L
   directory <- file.path(
-    output$path, "nominal",
+    output$path, analysis,
     paste0("chromosome=", utils::URLencode(chromosome, reserved = TRUE, repeated = TRUE)),
     paste0("round=", round)
   )

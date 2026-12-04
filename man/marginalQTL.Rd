@@ -10,13 +10,13 @@ marginalQTL(
   pheno_coord,
   design_base,
   cis_window = 1e+06,
-  do_rint = FALSE,
+  do_rint = TRUE,
   min_snps = 20,
   ncores = 1,
   ncores_phenos = 1,
   output_dir = "./qtl_results",
   verbose = FALSE,
-  engine = c("legacy", "fastqtl"),
+  engine = c("fastqtl", "legacy"),
   fastqtl_args = list()
 )
 }
@@ -31,7 +31,7 @@ marginalQTL(
 
 \item{cis_window}{Padding around phenotype coordinates (default 1e6)}
 
-\item{do_rint}{Logical; apply RINT transformation to each phenotype (default FALSE)}
+\item{do_rint}{Logical; apply RINT transformation to each phenotype (default TRUE)}
 
 \item{min_snps}{Minimum number of cis-SNPs required to run the QTL analysis
 for a phenotype (default 20)}
@@ -52,7 +52,7 @@ settings.}
 }
 \value{
 List with elements stepwise (Arrow dataset), allbutone (NULL),
-stepwise_dir, allbutone_dir for legacy, or the result of \code{fastqtl_cis()}.
+stepwise_dir, allbutone_dir. Native scans stream chromosome/round partitions.
 }
 \description{
 A convenience wrapper around \code{run_conditional_qtl()} that disables

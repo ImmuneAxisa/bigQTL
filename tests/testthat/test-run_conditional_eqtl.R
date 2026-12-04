@@ -179,6 +179,7 @@ test_that("run_conditional_qtl errors when design_base has default integer row n
 
   expect_error(
     run_conditional_qtl(
+      engine      = "legacy",
       bigpheno    = d$bigpheno,
       bigsnp      = d$bigsnp,
       pheno_coord = d$pheno_coord,
@@ -198,6 +199,7 @@ test_that("run_conditional_qtl errors when design_base sample IDs missing from b
 
   expect_error(
     run_conditional_qtl(
+      engine      = "legacy",
       bigpheno    = d$bigpheno,
       bigsnp      = d$bigsnp,
       pheno_coord = d$pheno_coord,
@@ -217,6 +219,7 @@ test_that("run_conditional_qtl errors when design_base sample IDs missing from b
 
   expect_error(
     run_conditional_qtl(
+      engine      = "legacy",
       bigpheno    = d$bigpheno,
       bigsnp      = d$bigsnp,
       pheno_coord = d$pheno_coord,
@@ -236,6 +239,7 @@ test_that("run_conditional_qtl errors when pheno_coord is missing required colum
 
   expect_error(
     run_conditional_qtl(
+      engine      = "legacy",
       bigpheno    = d$bigpheno,
       bigsnp      = d$bigsnp,
       pheno_coord = d$pheno_coord,
@@ -563,6 +567,7 @@ test_that("run_conditional_qtl respects min_snps and skips phenotypes with too f
   # min_snps=100 should cause the phenotype to be skipped
   expect_warning(
     run_conditional_qtl(
+      engine      = "legacy",
       bigpheno    = d$bigpheno,
       bigsnp      = d$bigsnp,
       pheno_coord = d$pheno_coord,

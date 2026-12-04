@@ -27,7 +27,12 @@ fastqtl_cis(
   return_nominal = TRUE,
   batch_size = 128L,
   verbose = FALSE,
-  output_rows = 1000000L
+  output_rows = 1000000L,
+  do_conditioning = conditional_rounds > 0L,
+  pval_threshold = 0.001,
+  max_steps = if (conditional_rounds > 0L) conditional_rounds else 5L,
+  do_allbutone = FALSE,
+  permute_conditioning = FALSE
 )
 }
 \arguments{
@@ -52,7 +57,8 @@ inclusive interval. Use zero to test just the supplied interval.}
 \item{mode}{Nominal regression or fixed-count permutation discovery.}
 
 \item{seed}{Non-negative integer seed. Streams are keyed by phenotype
-identifier and round, independent of thread and batch scheduling.}
+identifier, independent of thread and batch scheduling. Conditional fits
+reuse the same shuffled sample orders when permutations are requested.}
 
 \item{n_perm}{Number of permutations per phenotype.}
 
@@ -64,11 +70,11 @@ identifier and round, independent of thread and batch scheduling.}
 
 \item{min_snps}{Minimum number of variants in the cis interval.}
 
-\item{conditional_rounds}{Number of successive phenotype-residualization
-rounds after initial permutation discovery.}
+\item{conditional_rounds}{Compatibility alias for the maximum number of
+joint conditioning steps; positive values enable conditioning.}
 
-\item{q_threshold}{Each round advances phenotypes with Storey q-values at
-or below this threshold. Each round has its own discovery family.}
+\item{q_threshold}{Retained for compatibility. Joint stepwise selection uses
+\code{pval_threshold}; lead q-values are reported without gating later steps.}
 
 \item{output_dir}{Optional directory for streamed Parquet output. Each run
 writes to its \code{fastqtl} subdirectory, which must be empty or absent.}
@@ -90,6 +96,17 @@ modes. The lead summary is always returned.}
 
 \item{output_rows}{Maximum SNP rows per native output chunk and Parquet file.
 This bounds the output buffer, not total process memory or per-locus scratch.}
+
+\item{do_conditioning}{Run native joint stepwise conditioning.}
+
+\item{pval_threshold}{Nominal lead p-value threshold for stepwise selection.}
+
+\item{max_steps}{Maximum additional passing steps after the marginal scan.}
+
+\item{do_allbutone}{Refit each signal conditional on all other selected signals.}
+
+\item{permute_conditioning}{Run permutations in conditional and all-but-one
+fits as well as the marginal fit. Defaults to FALSE; requires permutation mode.}
 }
 \value{
 A list with \code{nominal}, \code{lead}, and \code{metadata}. The lead table
@@ -107,9 +124,11 @@ as an Arrow dataset when there are rows. The lead summary is also written
 to \code{lead.parquet}. Effects are per unit of the
 dosage stored in the FBM. The map's \code{allele1} and \code{allele2} columns,
 where available, are retained as supplied. Covariates are expanded and
-rank-reduced with an intercept. Conditional rounds regress the current phenotype on each
-successive selected dosage, exclude selected variants, and rerun
-discovery on the preceding round's significant phenotypes.
+rank-reduced with an intercept. Conditional fits add all selected genotype
+dosages to the joint covariate design. Only passing steps are emitted.
+Conditioned SNP rows have missing statistics. All-but-one results are
+returned separately in \code{allbutone}. Lead rows identify analysis, step,
+independent signal and the actual permutation count.
 }
 \description{
 Map cis QTLs directly on file-backed matrices

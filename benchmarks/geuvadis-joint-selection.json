@@ -1,0 +1,158 @@
+{
+  "rule": "Sort cached single-SNP nominal leads by p value and phenotype ID. Scan up to 40 candidates with the legacy stepwise joint model and RINT. Keep the first four phenotypes with at least two selected variants.",
+  "parameters": {
+    "pval_threshold": 0.001,
+    "max_steps": 5,
+    "min_snps": 20,
+    "do_rint": true
+  },
+  "cache": {
+    "tensorqtl_commit": "0c4db65a0cdc47f3b824ae530b89d270ef5e0096",
+    "asset_hashes": {
+      "GEUVADIS.445_samples.GRCh38.20170504.maf01.filtered.nodup.chr18.pgen": "71b72570eb7326ae97084a7b2576cf759e269800001636c5dc51318943465173",
+      "GEUVADIS.445_samples.GRCh38.20170504.maf01.filtered.nodup.chr18.pvar": "98ce39cf8cb71f7d2080d1577315780aaf0d2d4748c9e6a8ccfd9cb642d89ba8",
+      "GEUVADIS.445_samples.GRCh38.20170504.maf01.filtered.nodup.chr18.psam": "e8e757f42399bd7ee7065f365a4b3e7c5134170b71219ad5280331efb3bc14a4",
+      "GEUVADIS.445_samples.expression.bed.gz": "2e05f173907e4ba1e9fa4d5c5ad5389d2852f5aaf0eda72dc5c9d6865a80f562",
+      "GEUVADIS.445_samples.covariates.txt": "9272de9fff68985b34f78fbdb5c4e393ae776949f70d2463b04d8c4bd94a27cf"
+    },
+    "samples": 445,
+    "phenotypes": 301,
+    "variants": 337133,
+    "cis_window": 1000000,
+    "covariates": 26,
+    "mean_imputed_dosages": 0,
+    "asset_fetch_verify_seconds": 0.10970361499857972,
+    "pgen_prepare_seconds": 29.134973504835216,
+    "reference_format_index_seconds": 93.438127350163995,
+    "reference": true
+  },
+  "ranking_file": "lead.parquet",
+  "ranking_file_md5": "05aa7aed580240a0527ee8e91cbdd0e8",
+  "baseline_library": "/tmp/bigqtl-arrow-lib",
+  "baseline_library_md5": "f994158f8fb6b7752fcdb676ef0cbe31",
+  "setup_seconds": 2.306,
+  "screen_seconds": 5.9190000000000005,
+  "screened": {
+    "ENSG00000263753.7": {
+      "marginal_screen_p": 4.9918130710992595e-87,
+      "cis_variants": 10948,
+      "selected": [
+        {
+          "variant": "chr18_5239567_CTT_C_b38",
+          "pvalue": 5.8009421006462879e-87
+        },
+        {
+          "variant": "chr18_5237163_C_G_b38",
+          "pvalue": 4.0642082968248948e-24
+        },
+        {
+          "variant": "chr18_5216237_A_T_b38",
+          "pvalue": 3.2040352784537548e-12
+        },
+        {
+          "variant": "chr18_5223896_T_C_b38",
+          "pvalue": 5.6803319676009205e-09
+        },
+        {
+          "variant": "chr18_5302478_C_T_b38",
+          "pvalue": 1.5587381725862834e-08
+        },
+        {
+          "variant": "chr18_5218664_C_A_b38",
+          "pvalue": 5.6189090509702557e-05
+        }
+      ],
+      "stepwise_pair_rows": 65688,
+      "selected_count": 6
+    },
+    "ENSG00000168461.12": {
+      "marginal_screen_p": 8.512335646898609e-83,
+      "cis_variants": 11456,
+      "selected": [
+        {
+          "variant": "chr18_9710890_G_A_b38",
+          "pvalue": 1.7331768548327345e-82
+        },
+        {
+          "variant": "chr18_9708630_C_T_b38",
+          "pvalue": 6.7915756082441663e-08
+        },
+        {
+          "variant": "chr18_9654278_T_C_b38",
+          "pvalue": 6.1864560559870158e-05
+        },
+        {
+          "variant": "chr18_10156803_T_C_b38",
+          "pvalue": 0.00026814845747855911
+        },
+        {
+          "variant": "chr18_10312488_C_T_b38",
+          "pvalue": 0.00028413706610726772
+        },
+        {
+          "variant": "chr18_9417237_A_G_b38",
+          "pvalue": 0.00011960403725183886
+        }
+      ],
+      "stepwise_pair_rows": 68736,
+      "selected_count": 6
+    },
+    "ENSG00000242550.5": {
+      "marginal_screen_p": 1.4965306095516645e-73,
+      "cis_variants": 10540,
+      "selected": [
+        {
+          "variant": "chr18_63895958_T_A_b38",
+          "pvalue": 1.6097338765696628e-73
+        },
+        {
+          "variant": "chr18_63912047_A_G_b38",
+          "pvalue": 8.5410393841690943e-09
+        },
+        {
+          "variant": "chr18_63818618_T_C_b38",
+          "pvalue": 3.3406726676032611e-07
+        },
+        {
+          "variant": "chr18_63626004_G_A_b38",
+          "pvalue": 0.00033973152811900455
+        }
+      ],
+      "stepwise_pair_rows": 42160,
+      "selected_count": 4
+    },
+    "ENSG00000166401.14": {
+      "marginal_screen_p": 4.5111370121906091e-66,
+      "cis_variants": 10623,
+      "selected": [
+        {
+          "variant": "chr18_63953532_G_A_b38",
+          "pvalue": 7.2735815437772309e-66
+        },
+        {
+          "variant": "chr18_63889864_G_A_b38",
+          "pvalue": 9.6627414781198556e-13
+        },
+        {
+          "variant": "chr18_63949456_T_C_b38",
+          "pvalue": 2.1400710674598415e-07
+        },
+        {
+          "variant": "chr18_63855527_CT_C_b38",
+          "pvalue": 7.2413900934642156e-05
+        },
+        {
+          "variant": "chr18_64062769_CTATA_C_b38",
+          "pvalue": 0.00057185387250343125
+        },
+        {
+          "variant": "chr18_63506069_C_G_b38",
+          "pvalue": 0.00051420642952824285
+        }
+      ],
+      "stepwise_pair_rows": 63738,
+      "selected_count": 6
+    }
+  },
+  "selected_features": ["ENSG00000263753.7", "ENSG00000168461.12", "ENSG00000242550.5", "ENSG00000166401.14"]
+}

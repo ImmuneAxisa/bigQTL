@@ -23,7 +23,7 @@ Table of contents
 
 Features
 - Conditional QTL analysis
-  - bigQTL(): all-in-one wrapper with opt-in PC computation
+  - bigQTL(): all-in-one wrapper with automatic PC computation
   - run_conditional_qtl(): stepwise conditioning and all-but-one conditioning
   - process_pheno(), run_stepwise(), run_allbutone()
 - eigenMT multiple-testing correction
@@ -133,7 +133,7 @@ res <- run_conditional_qtl(
   ncores      = 4,
   ncores_phenos = 8
 )
-# Writes partitioned Parquet files under output_dir/stepwise/pheno=<name>/
+# Writes Parquet datasets under output_dir/fastqtl/stepwise and output_dir/fastqtl/allbutone
 ```
 
 5) Apply eigenMT correction per phenotype or in batch
@@ -144,11 +144,11 @@ eigenMT_batch(bigsnp, pheno_coord = pheno_coord_df, ind.row = ind_row, ncores = 
 
 # Native FastQTL-compatible scans
 
-The native engine reads phenotype and genotype FBMs directly. Supply precomputed covariates in
-a matrix or data frame with sample IDs as row names. Automatic PCs default to
-zero and phenotype rank normalization defaults to `FALSE` across the public
-wrappers. To reproduce earlier preprocessing defaults, request
-`n_pheno_pcs = 5, n_geno_pcs = 5, do_rint = TRUE`.
+The public wrappers use the native engine by default. Supply covariates in a
+matrix or data frame with sample IDs as row names. `bigQTL()` adds five
+phenotype PCs and five genotype PCs by default. The wrappers apply a rank-based
+inverse normal transformation to phenotypes by default. Call `fastqtl_cis()`
+directly for a scan with caller-supplied covariates and untransformed phenotypes.
 
 Supply finite phenotype values and genotype dosages. For a standard
 hard-call `FBM.code256`, fast-impute missing genotypes before the scan
@@ -185,21 +185,35 @@ Each interval includes both endpoints and is extended on each side by
 `cis_window`. Construct TSS points or strand-dependent intervals beforehand.
 `bigPheno(existing_fbm, rowData, colData)` wraps an existing phenotype FBM.
 
-The wrappers also accept `engine = "fastqtl"` and
-`fastqtl_args = list(mode = "permutation", n_perm = 1000)`.
-The native conditional protocol is selected explicitly through
-`conditional_rounds`, and performs successive phenotype residualization.
-Existing stepwise and all-but-one flags apply to the legacy engine.
-Each conditional round corrects across the eligible phenotype family.
-Storey q-values use a smoothed pi0 estimate, falling back to pi0 = 1 when
-the estimate is invalid.
+Use `fastqtl_args = list(mode = "permutation", n_perm = 1000)` to
+request permutation discovery through the wrappers. `engine = "legacy"`
+selects the R workflow. The wrappers return `stepwise`, `allbutone`,
+`stepwise_dir` and `allbutone_dir`.
 
-Both modes return SNP rows with `pheno`, `chromosome`, `snp`, `beta`, `se`,
-`t_stat`, `pvalue`, and `round`. Set `return_nominal = FALSE` for the lead
-summary alone. Permutation mode adds these columns to the SNP rows.
+`bigQTL()` and `run_conditional_qtl()` run stepwise and all-but-one scans by
+default. For the direct interface, enable these with
+`do_conditioning = TRUE, do_allbutone = TRUE`. Step zero reports the
+marginal cis scan. Each passing nominal lead (`pvalue < pval_threshold`,
+default `1e-3`) becomes a covariate in the next scan. Each scan fits the
+original phenotype with the base covariates and all previously selected lead
+dosages. Up to `max_steps` additional scans can report passing results (five
+by default).
+With at least two selected leads, each all-but-one scan adjusts for the other
+selected leads so the omitted lead can be tested in the joint model.
 
-SNP-wise BH FDR is not calculated and there is no `fdr` column. Lead Storey
-q-values remain available for discovery and conditional round selection.
+Permutation mode runs permutations at step zero. Set
+`permute_conditioning = TRUE` to also run them for conditional scans.
+Lead `n_perm` records the actual count per stage. Lead Storey q-values use a
+smoothed pi0 estimate, falling back to pi0 = 1 when the estimate is invalid.
+Stepwise selection uses the nominal threshold at every stage.
+
+SNP rows include `pheno`, `chromosome`, `snp`, `beta`, `se`, `t_stat`,
+`pvalue` and `round`. Conditional output adds `analysis`, `step`,
+`conditioning_snps` and `indep`, the index of the omitted lead in an
+all-but-one scan. Read `fit$nominal` for stepwise rows and `fit$allbutone`
+for all-but-one rows. Set `return_nominal = FALSE` for the lead summary alone.
+FDR summaries are reported at the lead level. Permutation mode adds the
+following SNP columns, with missing values for stages run in nominal mode.
 
 - `cor` is the residual Pearson correlation.
 - `p_perm` is the pointwise empirical p-value (EMP1), using each SNP's own
@@ -218,7 +232,9 @@ maxT correction family is the supplied cis locus for that phenotype. See the
 [pinned PLINK implementation](https://github.com/chrchang/plink-ng/blob/66bc5af039e03c6a2df93ab518a5f59049125fd9/1.9/plink_assoc.c#L9080-L9116).
 
 With `output_dir`, SNP rows stream to
-`fastqtl/nominal/chromosome=<chromosome>/round=<round>/part-*.parquet`.
+`fastqtl/nominal/chromosome=<chromosome>/round=<round>/part-*.parquet` for
+a marginal scan. Conditional scans use `fastqtl/stepwise` and
+`fastqtl/allbutone` with the same partition layout.
 `fit$nominal` is a lazy Arrow Dataset when there are SNP rows. The final lead
 summary goes to `fastqtl/lead.parquet`. The `fastqtl` subdirectory of
 `output_dir` must be empty or absent at the start of each scan. Sort rows
@@ -259,19 +275,15 @@ The implementation follows FastQTL's effective-DF and beta-fit method using
 independently written code. It uses double precision and deterministic streams
 keyed by phenotype ID. Equal seeds in the original executable and this engine
 produce different permutation sequences. `fixed_permutations` supports paired
-numerical checks. Exact correlation ties select the
-nearest interval, then input order. See the [benchmark harness](benchmarks/README.md)
+numerical checks. Marginal scans break exact correlation ties by distance to the interval and
+then by input order. Conditional selection breaks ties by input SNP order. See the [benchmark harness](benchmarks/README.md)
 for the pinned tensorQTL sample and reference comparisons.
 
 # Notes
 
-Output format
-- Results are written as partitioned Apache Parquet datasets using the arrow package.
-- Output layout:
-  - output_dir/stepwise/pheno=<PHENO>/part-0.parquet
-  - output_dir/allbutone/pheno=<PHENO>/part-0.parquet
-- Parquet schema is column-oriented and partitioned by phenotype for easy downstream aggregation.
-- Each row corresponds to a SNP test (or conditional step) with metadata: phenotype, SNP id, position, effect size, SE, p-value, q-value, conditioned_snps, step_index, etc.
+Native output uses Arrow datasets partitioned by chromosome and round. The
+legacy engine writes phenotype partitions under `output_dir/stepwise` and
+`output_dir/allbutone`.
 
 Conventions & best practices
 - File-backed matrices (FBM): All genotype and phenotype data should live on disk as bigstatsr::FBM objects. Avoid materializing large matrices into memory.
@@ -279,7 +291,7 @@ Conventions & best practices
 - Parallelism:
   - ncores: parallelism for inner loops (SNP-level operations)
   - ncores_phenos: parallelism across phenotypes (useful for multi-core servers)
-- RINT (rank inverse normal transform): default do_rint = FALSE. Keeps phenotypes well-behaved across phenotypes.
+- Set `do_rint = FALSE` in a wrapper to retain the original phenotype scale.
 - eigenMT: uses Ledoit–Wolf shrinkage estimator for stable correlation estimates when sample size is limited compared to number of SNPs.
 
 Vignettes & validation

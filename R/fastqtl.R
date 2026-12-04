@@ -16,16 +16,17 @@
 #'   inclusive interval. Use zero to test just the supplied interval.
 #' @param mode Nominal regression or fixed-count permutation discovery.
 #' @param seed Non-negative integer seed. Streams are keyed by phenotype
-#'   identifier and round, independent of thread and batch scheduling.
+#'   identifier, independent of thread and batch scheduling. Conditional fits
+#'   reuse the same shuffled sample orders when permutations are requested.
 #' @param n_perm Number of permutations per phenotype.
 #' @param threads Maximum number of native workers.
 #' @param block_bytes Native scratch budget in bytes.
 #' @param do_rint Apply a Blom rank inverse normal transformation.
 #' @param min_snps Minimum number of variants in the cis interval.
-#' @param conditional_rounds Number of successive phenotype-residualization
-#'   rounds after initial permutation discovery.
-#' @param q_threshold Each round advances phenotypes with Storey q-values at
-#'   or below this threshold. Each round has its own discovery family.
+#' @param conditional_rounds Compatibility alias for the maximum number of
+#'   joint conditioning steps; positive values enable conditioning.
+#' @param q_threshold Retained for compatibility. Joint stepwise selection uses
+#'   `pval_threshold`; lead q-values are reported without gating later steps.
 #' @param output_dir Optional directory for streamed Parquet output. Each run
 #'   writes to its `fastqtl` subdirectory, which must be empty or absent.
 #' @param fixed_permutations Optional integer matrix with one permutation of
@@ -36,6 +37,12 @@
 #' @param return_nominal Return per-variant rows. Defaults to TRUE for both
 #'   modes. The lead summary is always returned.
 #' @param batch_size Maximum number of phenotypes in a native call.
+#' @param do_conditioning Run native joint stepwise conditioning.
+#' @param pval_threshold Nominal lead p-value threshold for stepwise selection.
+#' @param max_steps Maximum additional passing steps after the marginal scan.
+#' @param do_allbutone Refit each signal conditional on all other selected signals.
+#' @param permute_conditioning Run permutations in conditional and all-but-one
+#'   fits as well as the marginal fit. Defaults to FALSE; requires permutation mode.
 #' @param output_rows Maximum SNP rows per native output chunk and Parquet file.
 #'   This bounds the output buffer, not total process memory or per-locus scratch.
 #' @param verbose Report progress.
@@ -55,9 +62,11 @@
 #'   to `lead.parquet`. Effects are per unit of the
 #'   dosage stored in the FBM. The map's `allele1` and `allele2` columns,
 #'   where available, are retained as supplied. Covariates are expanded and
-#'   rank-reduced with an intercept. Conditional rounds regress the current phenotype on each
-#'   successive selected dosage, exclude selected variants, and rerun
-#'   discovery on the preceding round's significant phenotypes.
+#'   rank-reduced with an intercept. Conditional fits add all selected genotype
+#'   dosages to the joint covariate design. Only passing steps are emitted.
+#'   Conditioned SNP rows have missing statistics. All-but-one results are
+#'   returned separately in `allbutone`. Lead rows identify analysis, step,
+#'   independent signal and the actual permutation count.
 #' @export
 fastqtl_cis <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
                         cis_window = 1e6, mode = c("nominal", "permutation"),
@@ -69,7 +78,11 @@ fastqtl_cis <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
                         n_geno_pcs = 0L, exclude_pheno_names = NULL,
                         return_nominal = TRUE,
                         batch_size = 128L,
-                        verbose = FALSE, output_rows = 1000000L) {
+                        verbose = FALSE, output_rows = 1000000L,
+                        do_conditioning = conditional_rounds > 0L,
+                        pval_threshold = 1e-3,
+                        max_steps = if (conditional_rounds > 0L) conditional_rounds else 5L,
+                        do_allbutone = FALSE, permute_conditioning = FALSE) {
   mode <- match.arg(mode, c("nominal", "permutation"))
   if (!is.null(fixed_permutations) && missing(n_perm)) n_perm <- ncol(fixed_permutations)
 
@@ -91,9 +104,14 @@ fastqtl_cis <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
   if (!is.logical(return_nominal) || length(return_nominal) != 1L || is.na(return_nominal)) {
     stop("return_nominal must be TRUE or FALSE")
   }
-  if (mode == "nominal" && conditional_rounds > 0) {
-    stop("conditional_rounds requires permutation mode")
+  for (field in c("do_conditioning", "do_allbutone", "permute_conditioning")) {
+    value <- get(field)
+    if (!is.logical(value) || length(value) != 1L || is.na(value)) stop(field, " must be TRUE or FALSE")
   }
+  fastqtl_scalar(pval_threshold, "pval_threshold", 0, maximum = 1)
+  fastqtl_scalar(max_steps, "max_steps", 0, integer = TRUE)
+  if (do_allbutone && !do_conditioning) stop("do_allbutone = TRUE requires do_conditioning = TRUE")
+  if (permute_conditioning && mode != "permutation") stop("permute_conditioning requires permutation mode")
   if (mode == "nominal") n_perm <- 0L
 
   geno <- bigsnp$genotypes
@@ -178,98 +196,130 @@ fastqtl_cis <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
     cis_window = cis_window, min_snps = min_snps, seed = seed, n_perm = n_perm,
     fixed_permutations = !is.null(fixed_permutations),
     conditional_rounds = conditional_rounds, q_threshold = q_threshold,
+    do_conditioning = do_conditioning, pval_threshold = pval_threshold,
+    max_steps = max_steps, do_allbutone = do_allbutone,
+    permute_conditioning = permute_conditioning,
+    conditioning_method = "joint genotype covariates",
     return_nominal = return_nominal, batch_size = batch_size, block_bytes = block_bytes,
     output_rows = output_rows, output_interface = "Arrow C Data",
     package_version = as.character(utils::packageVersion("bigQTL"))
   )
   permutation <- mode == "permutation"
-  nominal_template <- fastqtl_nominal_template(permutation)
-  lead_template <- fastqtl_lead(character(), character(), integer(), integer(), n_perm = n_perm)
+  nominal_template <- fastqtl_nominal_template(permutation, do_conditioning)
+  lead_template <- fastqtl_lead(character(), character(), integer(), integer(), n_perm = n_perm,
+                                permutation = permutation)
   output <- if (!is.null(output_dir)) fastqtl_output_open(output_dir)
   nominal_parts <- list()
-  lead_rounds <- list()
+  allbutone_parts <- list()
+  lead_parts <- list()
   output_snp_ids <- enc2utf8(snp_ids)
   output_pheno_ids <- enc2utf8(phenos)
   output_chromosomes <- enc2utf8(p_chr)
-  conditioning <- rep(list(integer()), length(phenos))
   active <- seq_along(phenos)
-  for (round in seq.int(0L, conditional_rounds)) {
-    if (length(active) == 0L) break
-    lead_parts <- list()
-    batches <- if (is.null(output)) {
-      fastqtl_batches(active, candidate_counts, batch_size, block_bytes, FALSE)
-    } else {
-      by_chromosome <- split(active, factor(p_chr[active], levels = unique(p_chr[active])))
-      unlist(lapply(by_chromosome, function(index) {
-        fastqtl_batches(index, candidate_counts, batch_size, block_bytes, FALSE)
-      }), recursive = FALSE, use.names = FALSE)
-    }
-    for (batch in seq_along(batches)) {
-      index <- batches[[batch]]
-      seeds <- vapply(phenos[index], fastqtl_seed, integer(1L), seed = seed, round = round)
-      if (verbose) message("FastQTL round ", round, ", batch ", batch, "/", length(batches))
-      sink <- if (!is.null(output)) {
-        chromosome <- p_chr[index[1L]]
-        function(batch) {
-          imported <- fastqtl_import_batch(batch)
-          fastqtl_output_write_batch(output, chromosome, round, imported)
-          rm(imported)
-          # Native buffers are not charged to R's vector heap. Collect the
-          # finished Arrow wrappers before producing the next output chunk.
-          gc(verbose = FALSE)
-          invisible(NULL)
-        }
-      } else NULL
-      result <- .Call(
-        "bigqtl_scan", geno, pheno, g_rows, p_rows, windows$order,
-        windows$first[index], windows$last[index], p_cols[index], basis, seeds,
-        fixed_permutations, as.integer(n_perm), as.integer(threads), as.double(block_bytes),
-        do_rint, conditioning[index], ordered_positions,
-        cbind(start = starts[index], end = ends[index]), return_nominal,
-        list(phenotype_ids = output_pheno_ids[index], snp_ids = output_snp_ids,
-             chromosomes = output_chromosomes[index], round = as.integer(round),
-             max_rows = as.integer(output_rows), sink = sink),
-        PACKAGE = "bigQTL"
-      )
-      leads <- lapply(seq_along(index), function(j) {
-        i <- index[j]
-        fit <- result$leads[[j]]
-        fastqtl_lead(phenos[i], p_chr[i], round, seeds[j], fit, snp_ids, map,
-                     candidate_counts[i] - length(conditioning[[i]]),
-                     snp_ids[conditioning[[i]]],
-                     if (short[i]) "insufficient_cis" else fit$status,
-                     n_perm)
-      })
-      lead_parts[[batch]] <- do.call(rbind, leads)
-      if (return_nominal && is.null(output) && length(result$batches)) {
-        nominal_parts <- c(nominal_parts, lapply(result$batches, fastqtl_import_batch))
+  batches <- if (is.null(output)) {
+    fastqtl_batches(active, candidate_counts, batch_size, block_bytes, FALSE)
+  } else {
+    by_chromosome <- split(active, factor(p_chr[active], levels = unique(p_chr[active])))
+    unlist(lapply(by_chromosome, function(index) {
+      fastqtl_batches(index, candidate_counts, batch_size, block_bytes, FALSE)
+    }), recursive = FALSE, use.names = FALSE)
+  }
+  for (batch in seq_along(batches)) {
+    index <- batches[[batch]]
+    seeds <- vapply(phenos[index], fastqtl_seed, integer(1L), seed = seed, round = 0L)
+    if (verbose) message("Native batch ", batch, "/", length(batches))
+    sink <- if (!is.null(output)) {
+      chromosome <- p_chr[index[1L]]
+      function(batch) {
+        imported <- fastqtl_import_batch(batch)
+        fastqtl_output_write_batch(output, chromosome, batch$round, imported,
+                                  analysis = batch$analysis)
+        rm(imported)
+        gc(verbose = FALSE)
+        invisible(NULL)
+      }
+    } else NULL
+    result <- .Call(
+      "bigqtl_scan", geno, pheno, g_rows, p_rows, windows$order,
+      windows$first[index], windows$last[index], p_cols[index], basis, seeds,
+      fixed_permutations, as.integer(n_perm), as.integer(threads), as.double(block_bytes),
+      do_rint, rep(list(integer()), length(index)), ordered_positions,
+      cbind(start = starts[index], end = ends[index]), return_nominal,
+      list(phenotype_ids = output_pheno_ids[index], snp_ids = output_snp_ids,
+           chromosomes = output_chromosomes[index], round = 0L,
+           max_rows = as.integer(output_rows), sink = sink,
+           conditioning = list(enabled = do_conditioning, max_steps = as.integer(max_steps),
+                               pval_threshold = pval_threshold, allbutone = do_allbutone,
+                               permute = permute_conditioning)),
+      PACKAGE = "bigQTL"
+    )
+    leads <- lapply(seq_along(result$leads), function(j) {
+      fit <- result$leads[[j]]
+      local_index <- if (is.null(fit$phenotype_index)) j else fit$phenotype_index
+      i <- index[local_index]
+      round <- if (is.null(fit$round)) 0L else fit$round
+      actual_permutations <- if (is.null(fit$n_perm)) n_perm else fit$n_perm
+      conditioned <- if (is.null(fit$conditioning_indices)) character() else snp_ids[fit$conditioning_indices]
+      lead <- fastqtl_lead(phenos[i], p_chr[i], round, seeds[local_index], fit, snp_ids, map,
+                          if (short[i]) candidate_counts[i] else fit$n_cis, conditioned,
+                          if (short[i]) "insufficient_cis" else fit$status,
+                          actual_permutations, permutation = permutation)
+      if (do_conditioning) {
+        lead$analysis <- fit$analysis
+        lead$step <- as.integer(round)
+        lead$indep <- as.integer(fit$indep)
+        lead$n_perm <- as.integer(actual_permutations)
+      }
+      lead
+    })
+    if (length(leads)) lead_parts[[length(lead_parts) + 1L]] <- do.call(rbind, leads)
+    if (return_nominal && is.null(output) && length(result$batches)) {
+      for (part in result$batches) {
+        imported <- fastqtl_import_batch(part)
+        if (identical(part$analysis, "allbutone")) {
+          allbutone_parts[[length(allbutone_parts) + 1L]] <- imported
+        } else nominal_parts[[length(nominal_parts) + 1L]] <- imported
       }
     }
-    lead <- do.call(rbind, lead_parts)
-    lead <- lead[match(phenos[active], lead$pheno), , drop = FALSE]
-    rownames(lead) <- NULL
-    lead$qvalue <- fastqtl_qvalues(lead$p_beta)
-    lead_rounds[[length(lead_rounds) + 1L]] <- lead
-    keep <- which(!is.na(lead$qvalue) & lead$qvalue <= q_threshold & !is.na(lead$variant_index))
-    active <- active[keep]
-    for (j in seq_along(active)) {
-      i <- active[j]
-      conditioning[[i]] <- c(conditioning[[i]], lead$variant_index[keep[j]])
-    }
   }
-
-  lead <- if (length(lead_rounds)) do.call(rbind, lead_rounds) else lead_template
+  lead <- if (length(lead_parts)) do.call(rbind, lead_parts) else lead_template
+  if (do_conditioning && !nrow(lead)) {
+    lead$analysis <- character()
+    lead$step <- integer()
+    lead$indep <- integer()
+    lead$n_perm <- integer()
+  }
+  if (nrow(lead)) {
+    lead <- lead[order(match(lead$pheno, phenos), method = "radix"), , drop = FALSE]
+    if (do_conditioning) {
+      # NA indep identifies stepwise; use an explicit value for grouping.
+      families <- paste(lead$analysis, lead$round, ifelse(is.na(lead$indep), 0L, lead$indep), sep = ":")
+      for (family in unique(families)) {
+        keep <- which(families == family)
+        lead$qvalue[keep] <- fastqtl_qvalues(lead$p_beta[keep])
+      }
+    } else lead$qvalue <- fastqtl_qvalues(lead$p_beta)
+    rownames(lead) <- NULL
+  }
   nominal <- if (!return_nominal) NULL else nominal_template
+  allbutone <- NULL
   if (length(nominal_parts)) nominal <- as.data.frame(do.call(arrow::Table$create, nominal_parts))
+  if (length(allbutone_parts)) allbutone <- as.data.frame(do.call(arrow::Table$create, allbutone_parts))
   if (!is.null(output)) {
     arrow::write_parquet(lead, file.path(output$path, "lead.parquet"))
-    if (length(output$files)) nominal <- arrow::open_dataset(
-      file.path(output$path, "nominal"), format = "parquet",
-      partitioning = arrow::hive_partition(chromosome = arrow::utf8(), round = arrow::int32(),
-                                            null_fallback = "")
-    )
+    open_parts <- function(analysis) {
+      path <- file.path(output$path, analysis)
+      if (!dir.exists(path) || !length(list.files(path, pattern = "[.]parquet$", recursive = TRUE))) return(NULL)
+      arrow::open_dataset(path, format = "parquet",
+                          partitioning = arrow::hive_partition(chromosome = arrow::utf8(),
+                                                               round = arrow::int32(), null_fallback = ""))
+    }
+    saved <- open_parts(if (do_conditioning) "stepwise" else "nominal")
+    if (!is.null(saved)) nominal <- saved
+    allbutone <- open_parts("allbutone")
+    metadata$output_root <- output$path
   }
-  list(nominal = nominal, lead = lead, metadata = metadata)
+  list(nominal = nominal, allbutone = allbutone, lead = lead, metadata = metadata)
 }
 
 fastqtl_scalar <- function(x, name, minimum, maximum = Inf, integer = FALSE) {
@@ -386,7 +436,7 @@ fastqtl_import_batch <- function(batch) {
   arrow::RecordBatch$import_from_c(batch$array, batch$schema)
 }
 
-fastqtl_nominal_template <- function(permutation) {
+fastqtl_nominal_template <- function(permutation, conditioning = FALSE) {
   nominal <- data.frame(
     pheno = character(), chromosome = character(), snp = character(),
     beta = double(), se = double(), t_stat = double(), pvalue = double(),
@@ -398,12 +448,19 @@ fastqtl_nominal_template <- function(permutation) {
     nominal$p_beta <- double()
     nominal$p_emp2 <- double()
   }
+  if (conditioning) {
+    nominal$analysis <- character()
+    nominal$step <- integer()
+    nominal$indep <- integer()
+    nominal$conditioning_snps <- character()
+  }
   nominal
 }
 
 fastqtl_lead <- function(pheno, chromosome, round, seed, fit = NULL,
                          snp_ids = character(), map = NULL, n_cis = 0L,
-                         conditioned = character(), status = character(), n_perm = 0L) {
+                         conditioned = character(), status = character(), n_perm = 0L,
+                         permutation = n_perm > 0L) {
   value <- function(name, missing = NA_real_) {
     if (!length(pheno)) return(missing[FALSE])
     x <- fit[[name]]
@@ -435,7 +492,7 @@ fastqtl_lead <- function(pheno, chromosome, round, seed, fit = NULL,
     conditioning_snps = rep_len(paste(conditioned, collapse = ";"), length(pheno)), status = status,
     fit_status = value("fit_status", NA_character_), stringsAsFactors = FALSE
   )
-  if (n_perm > 0L) {
+  if (permutation) {
     summary$cor <- at_lead(fit$cor, NA_real_)
     summary$p_perm <- at_lead(fit$p_perm, NA_real_)
     summary$p_emp2 <- at_lead(fit$p_emp2, NA_real_)

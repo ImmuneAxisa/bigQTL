@@ -92,17 +92,6 @@ test_that("native cis scans decode arbitrary code256 dosages", {
   expect_equal(coded$lead, ordinary$lead)
 })
 
-test_that("public wrappers expose the opt-in FastQTL engine", {
-  d <- make_fastqtl_fixture()
-  expected <- run_fastqtl_fixture(d)
-  args <- list(bigpheno = d$bigpheno, bigsnp = d$bigsnp, pheno_coord = d$pheno_coord,
-               design_base = d$design, cis_window = 10, output_dir = NULL,
-               engine = "fastqtl", fastqtl_args = list(min_snps = 1L))
-  for (wrapper in list(bigQTL, marginalQTL, run_conditional_qtl)) {
-    expect_equal(do.call(wrapper, args), expected)
-  }
-})
-
 test_that("exact intervals include both endpoints and retain monomorphic rows", {
   d <- make_fastqtl_fixture()
   d$pheno_coord <- data.frame(pheno_name = "a", chromosome = "1",
@@ -248,7 +237,7 @@ test_that("conditioning on the first discovered dosage exposes a second signal",
   d$pheno_coord <- d$pheno_coord[d$pheno_coord$pheno_name == "a", ]
   result <- run_fastqtl_fixture(
     d, mode = "permutation", n_perm = 100L, seed = 14L,
-    conditional_rounds = 2L, q_threshold = 1
+    conditional_rounds = 2L
   )
   expect_equal(as.character(head(result$lead$snp, 2L)), c("rs1", "rs2"))
   expect_equal(diff(head(result$lead$round, 2L)), 1)
@@ -263,7 +252,7 @@ test_that("streamed Parquet output agrees with in-memory scans across batches an
   on.exit(unlink(path, recursive = TRUE))
   run <- function(path = NULL, output_rows = 1000000L, threads = 1L, batch_size = 128L) {
     run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L,
-                        conditional_rounds = 1L, q_threshold = 1,
+                        conditional_rounds = 2L,
                         batch_size = batch_size, output_dir = path,
                         output_rows = output_rows, threads = threads)
   }
@@ -283,11 +272,11 @@ test_that("streamed Parquet output agrees with in-memory scans across batches an
   expect_s3_class(streamed$nominal, "Dataset")
   expect_setequal(names(streamed$nominal), c(
     "pheno", "chromosome", "snp", "beta", "se", "t_stat", "pvalue", "round",
-    "cor", "p_perm", "p_beta", "p_emp2"
+    "cor", "p_perm", "p_beta", "p_emp2", "analysis", "step", "conditioning_snps", "indep"
   ))
   expect_error(run(path), "not empty")
   expect_identical(sorted_nominal(streamed$nominal), sorted_nominal(expected$nominal))
-  nominal_path <- file.path(path, "fastqtl", "nominal")
+  nominal_path <- file.path(path, "fastqtl", "stepwise")
   parts <- list.files(nominal_path, pattern = "^part-.*[.]parquet$", recursive = TRUE)
   expect_true(any(grepl("^chromosome=1/round=1/", parts)))
   expect_true(any(grepl("^chromosome=contig%2F2/round=0/", parts)))
@@ -490,6 +479,8 @@ test_that("native scans read both FBMs with R extraction disabled", {
   expect_error(d$bigsnp$genotypes[1L, 1L], "R-side FBM extraction invoked")
   expect_gt(nrow(run_fastqtl_fixture(d, threads = 2L)$nominal), 0L)
   perm <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L,
-                             conditional_rounds = 1L, q_threshold = 1, threads = 2L)
+                             conditional_rounds = 2L, do_allbutone = TRUE,
+                             threads = 2L)
   expect_equal(max(perm$lead$round), 1L)
+  expect_setequal(unique(perm$allbutone$indep), 1:2)
 })
