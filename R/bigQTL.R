@@ -25,9 +25,15 @@
 #' @param output_dir Directory for Parquet output (default "./qtl_results")
 #' @param verbose Logical; print per-phenotype progress messages (default FALSE).
 #'   Abnormal events (e.g. sd=0, no cis-SNPs) are always emitted as warnings.
+#' @param engine Execute native joint scans (default) or the legacy R workflow.
+#' @param fastqtl_args Named arguments for `fastqtl_cis()` overriding inherited
+#'   settings. Use `mode = "permutation"` to add initial permutation inference.
+#' @param permute_conditioning Run permutations during conditional fits too
+#'   (default FALSE). Requires the native engine and permutation mode.
 #'
 #' @return List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
-#'   stepwise_dir, allbutone_dir
+#'   stepwise_dir, allbutone_dir. Native scans stream Hive chromosome/step
+#'   partitions and omit SNP-wise BH FDR.
 #' @export
 run_conditional_qtl <- function(
     bigpheno,                  # bigPheno object with phenotype data (samples x phenotypes)
@@ -39,12 +45,50 @@ run_conditional_qtl <- function(
     pval_threshold = 1e-3,
     max_steps = 5,
     do_allbutone = TRUE,
-    do_rint = TRUE,            # Apply RINT transformation to each phenotype (default TRUE)
+    do_rint = TRUE,           # Apply RINT transformation to each phenotype when requested
     min_snps = 20,             # Minimum number of cis-SNPs to run analysis
     ncores = 1,                # Cores for per-SNP regression (within-phenotype)
     ncores_phenos = 1,         # Cores for across-phenotype parallelisation
     output_dir = "./qtl_results",
-    verbose = FALSE) {
+    verbose = FALSE,
+    engine = c("fastqtl", "legacy"),
+    fastqtl_args = list(), permute_conditioning = FALSE) {
+
+  engine <- match.arg(engine)
+  if (engine == "fastqtl") {
+    if (!is.list(fastqtl_args) ||
+        (length(fastqtl_args) && (is.null(names(fastqtl_args)) ||
+          any(!nzchar(names(fastqtl_args))) || anyDuplicated(names(fastqtl_args))))) {
+      stop("fastqtl_args must be a named list")
+    }
+    if (do_allbutone && !do_conditioning) {
+      stop("do_allbutone = TRUE requires do_conditioning = TRUE")
+    }
+    settings <- list(
+      bigpheno = bigpheno, bigsnp = bigsnp, pheno_coord = pheno_coord,
+      design = design_base, cis_window = cis_window, do_rint = do_rint,
+      min_snps = min_snps, threads = max(ncores, ncores_phenos),
+      output_dir = output_dir, verbose = verbose, mode = "nominal",
+      # The joint driver also supplies legacy step-0 metadata for marginal-only calls.
+      do_conditioning = TRUE,
+      pval_threshold = if (do_conditioning) pval_threshold else 0,
+      max_steps = if (do_conditioning) max_steps else 0L, do_allbutone = do_allbutone,
+      permute_conditioning = permute_conditioning
+    )
+    settings[names(fastqtl_args)] <- fastqtl_args
+    fit <- do.call(fastqtl_cis, settings)
+    root <- fit$metadata$output_root
+    stepwise_dir <- if (is.null(root)) NULL else file.path(root, if (settings$do_conditioning) "stepwise" else "nominal")
+    allbutone_dir <- if (is.null(root)) NULL else file.path(root, "allbutone")
+    if (!is.null(root)) {
+      dir.create(stepwise_dir, recursive = TRUE, showWarnings = FALSE)
+      dir.create(allbutone_dir, recursive = TRUE, showWarnings = FALSE)
+    }
+    return(list(stepwise = fit$nominal, allbutone = fit$allbutone,
+                stepwise_dir = stepwise_dir, allbutone_dir = allbutone_dir))
+  }
+
+  if (isTRUE(permute_conditioning)) stop("permute_conditioning requires the native engine")
 
   # =====================================================================
   # Resolve sample IDs from design_base row names
@@ -160,10 +204,9 @@ run_conditional_qtl <- function(
 
 #' Run bigQTL: standard preparation and conditional QTL analysis
 #'
-#' A convenience wrapper around \code{run_conditional_qtl()} that first
-#' computes phenotype PCs and genotype PCs using the package helper
-#' functions, appends them to \code{design_base}, and then runs the full
-#' conditional QTL analysis.
+#' A convenience wrapper around \code{run_conditional_qtl()} that optionally
+#' computes phenotype and genotype PCs and appends them to
+#' \code{design_base} before the scan.
 #'
 #' @param bigpheno bigPheno object with phenotype data (samples x phenotypes)
 #' @param bigsnp bigSNP object with genotype data (samples x snps)
@@ -185,25 +228,22 @@ bigQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
                    exclude_pheno_names = NULL, ...) {
 
   keep_ids <- rownames(design_base)
+  design_augmented <- design_base
+  fastqtl_scalar(n_pheno_pcs, "n_pheno_pcs", 0, integer = TRUE)
+  fastqtl_scalar(n_geno_pcs, "n_geno_pcs", 0, integer = TRUE)
 
-  # Compute phenotype PCs and append to design
-  pheno_pcs <- compute_pheno_pcs(
-    bigpheno           = bigpheno,
-    keep_ids           = keep_ids,
-    n_pcs              = n_pheno_pcs,
-    exclude_pheno_names = exclude_pheno_names
-  )
-  pheno_pcs_aligned <- pheno_pcs[keep_ids, , drop = FALSE]
+  if (n_pheno_pcs > 0) {
+    pheno_pcs <- compute_pheno_pcs(
+      bigpheno = bigpheno, keep_ids = keep_ids, n_pcs = n_pheno_pcs,
+      exclude_pheno_names = exclude_pheno_names
+    )
+    design_augmented <- cbind(design_augmented, pheno_pcs[keep_ids, , drop = FALSE])
+  }
 
-  # Compute genotype PCs and append to design
-  geno_pcs <- compute_geno_pcs(
-    bigsnp   = bigsnp,
-    keep_ids = keep_ids,
-    n_pcs    = n_geno_pcs
-  )
-  geno_pcs_aligned <- geno_pcs[keep_ids, , drop = FALSE]
-
-  design_augmented <- cbind(design_base, pheno_pcs_aligned, geno_pcs_aligned)
+  if (n_geno_pcs > 0) {
+    geno_pcs <- compute_geno_pcs(bigsnp, keep_ids = keep_ids, n_pcs = n_geno_pcs)
+    design_augmented <- cbind(design_augmented, geno_pcs[keep_ids, , drop = FALSE])
+  }
 
   run_conditional_qtl(
     bigpheno    = bigpheno,
@@ -237,14 +277,21 @@ bigQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
 #' @param ncores_phenos Cores for across-phenotype parallelisation (default 1)
 #' @param output_dir Directory for Parquet output (default "./qtl_results")
 #' @param verbose Logical; print per-phenotype progress messages (default FALSE)
+#' @param engine Select the legacy regression workflow or the native FastQTL cis
+#'   engine.
+#' @param fastqtl_args Named arguments for `fastqtl_cis()` overriding inherited
+#'   settings.
 #'
-#' @return List with elements: stepwise (Arrow dataset), allbutone (NULL),
-#'   stepwise_dir, allbutone_dir
+#' @return List with elements stepwise (Arrow dataset), allbutone (NULL),
+#'   stepwise_dir, allbutone_dir. Native scans stream chromosome/step partitions.
 #' @export
 marginalQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
                         cis_window = 1e6, do_rint = TRUE, min_snps = 20,
                         ncores = 1, ncores_phenos = 1,
-                        output_dir = "./qtl_results", verbose = FALSE) {
+                        output_dir = "./qtl_results", verbose = FALSE,
+                        engine = c("fastqtl", "legacy"), fastqtl_args = list()) {
+
+  engine <- match.arg(engine)
 
   run_conditional_qtl(
     bigpheno        = bigpheno,
@@ -259,7 +306,9 @@ marginalQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
     ncores          = ncores,
     ncores_phenos   = ncores_phenos,
     output_dir      = output_dir,
-    verbose         = verbose
+    verbose         = verbose,
+    engine          = engine,
+    fastqtl_args    = fastqtl_args
   )
 }
 

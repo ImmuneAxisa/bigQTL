@@ -109,7 +109,7 @@ bp <- bigPheno(expr_mat, rowData = my_rowdata)
 pcs <- compute_geno_pcs(bigsnp, n_pcs = 10, ncores = 4)
 ```
 
-3) Run all-in-one QTL analysis (computes PCs automatically)
+3) Run all-in-one QTL analysis (PC computation is explicitly requested)
 ```r
 res <- bigQTL(
   bigpheno    = bp,
@@ -133,7 +133,7 @@ res <- run_conditional_qtl(
   ncores      = 4,
   ncores_phenos = 8
 )
-# Writes partitioned Parquet files under output_dir/stepwise/pheno=<name>/
+# Writes Parquet datasets under output_dir/fastqtl/stepwise and output_dir/fastqtl/allbutone
 ```
 
 5) Apply eigenMT correction per phenotype or in batch
@@ -142,15 +142,161 @@ res <- run_conditional_qtl(
 eigenMT_batch(bigsnp, pheno_coord = pheno_coord_df, ind.row = ind_row, ncores = 4)
 ```
 
+# Native FastQTL-compatible scans
+
+The public wrappers use the native engine by default. Supply covariates in a
+matrix or data frame with sample IDs as row names. `bigQTL()` adds five
+phenotype PCs and five genotype PCs by default. The wrappers apply a rank-based
+inverse normal transformation to phenotypes by default. Call `fastqtl_cis()`
+directly for a scan with caller-supplied covariates and untransformed phenotypes.
+
+Supply finite phenotype values and genotype dosages. For a standard
+hard-call `FBM.code256`, fast-impute missing genotypes before the scan
+using per-variant means rounded to two decimal places.
+
+```r
+bigsnp$genotypes <- bigsnpr::snp_fastImputeSimple(
+  bigsnp$genotypes, method = "mean2", ncores = 4
+)
+```
+
+For other genotype encodings, supply pre-imputed dosages.
+
+```r
+fit <- fastqtl_cis(
+  bigpheno = bp, bigsnp = bigsnp, pheno_coord = pheno_coord,
+  design = design_matrix,
+  mode = "permutation", n_perm = 1000, seed = 42,
+  threads = 4, output_dir = "results/native"
+)
+fit$lead  # nominal, empirical and beta-adjusted p-values, Storey q-values
+fit$nominal  # per-variant results, including permutation p-values
+
+# Test exactly the caller's custom inclusive intervals.
+nominal <- fastqtl_cis(
+  bp, bigsnp, custom_intervals, design = design_matrix,
+  cis_window = 0, mode = "nominal", output_dir = "results/nominal",
+  output_rows = 250000L
+)
+```
+
+Coordinates use the same assembly and base numbering as the genotype map.
+Each interval includes both endpoints and is extended on each side by
+`cis_window`. Construct TSS points or strand-dependent intervals beforehand.
+`bigPheno(existing_fbm, rowData, colData)` wraps an existing phenotype FBM.
+
+Use `fastqtl_args = list(mode = "permutation", n_perm = 1000)` to
+request permutation discovery through the wrappers. `engine = "legacy"`
+selects the R workflow. The wrappers return `stepwise`, `allbutone`,
+`stepwise_dir` and `allbutone_dir`.
+
+`bigQTL()` and `run_conditional_qtl()` run stepwise and all-but-one scans by
+default. For the direct interface, enable these with
+`do_conditioning = TRUE, do_allbutone = TRUE`. Step zero reports the
+marginal cis scan. Each passing nominal lead (`pvalue < pval_threshold`,
+default `1e-3`) becomes a covariate in the next scan. Each scan fits the
+original phenotype with the base covariates and all previously selected lead
+dosages. Up to `max_steps` additional scans can report passing results (five
+by default).
+With at least two selected leads, each all-but-one scan adjusts for the other
+selected leads so the omitted lead can be tested in the joint model.
+
+Permutation mode runs permutations at step zero. Set
+`permute_conditioning = TRUE` to also run them for conditional scans.
+Lead `n_perm` records the actual count per stage. Lead Storey q-values use a
+smoothed pi0 estimate, falling back to pi0 = 1 when the estimate is invalid.
+Stepwise selection uses the nominal threshold at every stage.
+
+SNP rows include `pheno`, `chromosome`, `snp`, `beta`, `se`, `t_stat`,
+`pvalue` and `step`. Conditional output adds `analysis`,
+`conditioning_snps` and `indep`, the index of the omitted lead in an
+all-but-one scan. Read `fit$nominal` for stepwise rows and `fit$allbutone`
+for all-but-one rows. Set `return_nominal = FALSE` for the lead summary alone.
+`step = 0` is the marginal scan. In stepwise conditioning it counts the
+selected variants already in the model; in all-but-one fits it is the number
+of other selected variants included as covariates. `indep` identifies which
+lead was omitted. SNP and lead tables have one `step` column and no `round`
+column; new Parquet partitions use `step=`. The `conditional_rounds` argument
+remains a compatibility alias for `max_steps`.
+FDR summaries are reported at the lead level. Permutation mode adds the
+following SNP columns, with missing values for stages run in nominal mode.
+
+- `cor` is the residual Pearson correlation.
+- `p_perm` is the pointwise empirical p-value (EMP1), using each SNP's own
+  permutation distribution and counting ties at half weight.
+- `p_emp2` is the maxT empirical p-value (EMP2), using each permutation's
+  maximum absolute correlation across the cis variants and counting ties in full.
+- `p_beta` evaluates the fitted FastQTL locus-wide beta CDF at the SNP's
+  effective-DF p-value.
+
+The lead table includes the lead SNP's `p_perm` and `p_emp2`. `p_emp2` is
+also the FastQTL-style empirical locus discovery p-value at the lead; there is
+no separate `p_empirical` field or duplicate lead calculation. `p_beta` reports
+the beta approximation to the same locus-wide null distribution.
+
+EMP1 retains PLINK 1.9 qassoc mperm half-weight ties. `p_emp2` uses FastQTL's
+inclusive maximum-absolute-correlation definition, with the existing relative
+roundoff guard of eight double-precision machine epsilons. It does not use
+PLINK's additional `2^-30` tolerance on squared t statistics. These comparison
+rules can differ at numerical boundaries; `p_emp2` is named for the locus-wide
+maxT quantity, without promising bit-for-bit PLINK output. The correction
+family is the supplied cis locus. The beta fitting inputs and routine are
+unchanged. See the [FastQTL comparison](https://github.com/francois-a/fastqtl/blob/3af620bac046b6e4ec06e26c95c7135e6d415c80/src/analysisPermutation.cpp#L82)
+and [PLINK EMP1 implementation](https://github.com/chrchang/plink-ng/blob/66bc5af039e03c6a2df93ab518a5f59049125fd9/1.9/plink_assoc.c#L9080-L9116).
+
+With `output_dir`, SNP rows stream to
+`fastqtl/nominal/chromosome=<chromosome>/step=<step>/part-*.parquet` for
+a marginal scan. Conditional scans use `fastqtl/stepwise` and
+`fastqtl/allbutone` with the same partition layout.
+`fit$nominal` is a lazy Arrow Dataset when there are SNP rows. The final lead
+summary goes to `fastqtl/lead.parquet`. The `fastqtl` subdirectory of
+`output_dir` must be empty or absent at the start of each scan. Sort rows
+explicitly when the order of a query result matters.
+
+To reopen the SNP dataset later, specify the Hive partition types so labels
+such as `"22"` are read as chromosome strings.
+
+```r
+saved <- arrow::open_dataset(
+  "results/native/fastqtl/nominal",
+  partitioning = arrow::hive_partition(
+    chromosome = arrow::utf8(), step = arrow::int32(), null_fallback = ""
+  )
+)
+```
+
+`output_rows` sets the maximum rows per output batch (default 1,000,000).
+A phenotype with more rows spans multiple batches. `block_bytes` separately
+bounds worker scratch. Active loci, the covariate basis, Arrow and Parquet
+buffers, and the lead summary also consume memory. Without `output_dir`,
+`fit$nominal` is a data frame whose size grows with the number of tested pairs.
+
+Observed regressions call the compiled `bigstatsr::univLinReg5` routine used by
+`big_univLinReg`, directly from C++. Both phenotype and genotype values are read
+through their FBM pointers inside C++. R aligns IDs and constructs the covariate
+basis before the scan. Native code assembles SNP results in Arrow buffers,
+and the main R thread imports and writes each finished batch.
+No phenotype or SNP vector is extracted by R inside the scan. The compiled
+fitter runs on the main R thread because it allocates R objects. Nominal scans
+can parallelize SNPs through the fitter's OpenMP support. Permutation scans
+reuse the fitted genotype denominators and dispatch shuffles to C++ workers.
+A selective direct-residual fallback handles numerical cancellation in nearly
+collinear or nearly perfect fits. The compiled header is supplied by the existing
+GPL-3 `bigstatsr` dependency, with linear algebra supplied by RcppArmadillo.
+
+The implementation follows FastQTL's effective-DF and beta-fit method using
+independently written code. It uses double precision and deterministic streams
+keyed by phenotype ID. Equal seeds in the original executable and this engine
+produce different permutation sequences. `fixed_permutations` supports paired
+numerical checks. Marginal scans break exact correlation ties by distance to the interval and
+then by input order. Conditional selection breaks ties by input SNP order. See the [benchmark harness](benchmarks/README.md)
+for the pinned tensorQTL sample and reference comparisons.
+
 # Notes
 
-Output format
-- Results are written as partitioned Apache Parquet datasets using the arrow package.
-- Output layout:
-  - output_dir/stepwise/pheno=<PHENO>/part-0.parquet
-  - output_dir/allbutone/pheno=<PHENO>/part-0.parquet
-- Parquet schema is column-oriented and partitioned by phenotype for easy downstream aggregation.
-- Each row corresponds to a SNP test (or conditional step) with metadata: phenotype, SNP id, position, effect size, SE, p-value, q-value, conditioned_snps, step_index, etc.
+Native output uses Arrow datasets partitioned by chromosome and step. The
+legacy engine writes phenotype partitions under `output_dir/stepwise` and
+`output_dir/allbutone`.
 
 Conventions & best practices
 - File-backed matrices (FBM): All genotype and phenotype data should live on disk as bigstatsr::FBM objects. Avoid materializing large matrices into memory.
@@ -158,7 +304,7 @@ Conventions & best practices
 - Parallelism:
   - ncores: parallelism for inner loops (SNP-level operations)
   - ncores_phenos: parallelism across phenotypes (useful for multi-core servers)
-- RINT (rank inverse normal transform): default do_rint = TRUE. Keeps phenotypes well-behaved across phenotypes.
+- Set `do_rint = FALSE` in a wrapper to retain the original phenotype scale.
 - eigenMT: uses Ledoit–Wolf shrinkage estimator for stable correlation estimates when sample size is limited compared to number of SNPs.
 
 Vignettes & validation
@@ -172,11 +318,16 @@ If you plan to open a pull request:
 - Create a branch from main, implement your changes, add tests (where possible), update documentation and vignettes, and open a PR describing the change and rationale.
 
 License & citation
-- See the LICENSE file in the repository for licensing details.
+- bigQTL is distributed under GNU GPL version 3. See [LICENSE.md](LICENSE.md)
+  and the full license in [COPYING](COPYING). Third-party provenance and
+  retained notices are in [inst/COPYRIGHTS](inst/COPYRIGHTS).
 - When using results from bigQTL in publications, please cite the repository and include appropriate method description (e.g., eigenMT and Ledoit–Wolf shrinkage references).
 
 Acknowledgements & References
 - bigstatsr / bigsnpr — file-backed matrices and genotype utilities
+- FastQTL (Ongen et al. 2016), including the François Aguet reference fork —
+  locus-wide permutations and beta approximation; source-informed adaptations
+  are acknowledged in the C++ files and third-party notices
 - eigenMT — multiple-testing correction approach for cis-QTL mapping
 - Ledoit & Wolf — shrinkage covariance estimator
 
@@ -187,3 +338,13 @@ Contact
 
 Notes
 - bigQTL is designed for large-scale, production-style QTL analyses where disk-backed storage and memory efficiency are critical. If you are exploring small proofs-of-concept, in-memory approaches may be simpler — but for realistic genotype / phenotype sizes, use FBMs and the provided workflows.
+
+The installed [validation vignette](vignettes/qtl-validation.Rmd) compares nominal
+and permutation p-values with FastQTL and PLINK 2 and reports workload-specific
+timings. It builds from bundled evidence without downloading data or running
+external tools. After installing a built package, open it with
+`vignette("qtl-validation", package = "bigQTL")`.
+
+The [licensing review](docs/plans/licensing-review.md) records the adopted
+GPL-3 licensing, FastQTL provenance, compiled bigstatsr/rmio contributions,
+and source-distribution requirements. Earlier CC BY 4.0 grants remain effective.

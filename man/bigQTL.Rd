@@ -40,8 +40,7 @@ List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
 stepwise_dir, allbutone_dir
 }
 \description{
-A convenience wrapper around \code{run_conditional_qtl()} that first
-computes phenotype PCs and genotype PCs using the package helper
-functions, appends them to \code{design_base}, and then runs the full
-conditional QTL analysis.
+A convenience wrapper around \code{run_conditional_qtl()} that optionally
+computes phenotype and genotype PCs and appends them to
+\code{design_base} before the scan.
 }

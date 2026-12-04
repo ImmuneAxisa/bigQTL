@@ -96,7 +96,7 @@ test_that("bigQTL is invariant to sample-order permutation between design_base a
   out_b <- run_bigqtl_on_dummy_data(sample_order = permuted_order)
   on.exit(unlink(out_b$out_dir, recursive = TRUE), add = TRUE)
 
-  cols <- c("step", "conditioning_snps", "snp", "beta", "se", "t_stat", "pvalue", "fdr", "pheno")
+  cols <- c("step", "conditioning_snps", "snp", "beta", "se", "t_stat", "pvalue", "pheno")
   df_a <- as.data.frame(out_a$result$stepwise)[, cols]
   df_b <- as.data.frame(out_b$result$stepwise)[, cols]
 

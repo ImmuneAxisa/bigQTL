@@ -59,9 +59,11 @@ eigenMT_validation.Rmd` for validation against the original Python eigenMT.
 
 ## License & citation
 
-CC BY 4.0 — see `LICENSE.md`. If you use `bigQTL` in a publication, please cite the
+GNU GPL version 3 — see `LICENSE.md`, `COPYING`, and the third-party notices in
+`inst/COPYRIGHTS`. Earlier CC BY 4.0 grants remain effective. If you use
+`bigQTL` in a publication, please cite the
 repository and the underlying methods (eigenMT: Davis et al. 2016; Ledoit-Wolf
-shrinkage: Ledoit & Wolf 2004).
+shrinkage: Ledoit & Wolf 2004; FastQTL: Ongen et al. 2016).
 
 ## Contact
 

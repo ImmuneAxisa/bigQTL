@@ -15,7 +15,9 @@ marginalQTL(
   ncores = 1,
   ncores_phenos = 1,
   output_dir = "./qtl_results",
-  verbose = FALSE
+  verbose = FALSE,
+  engine = c("fastqtl", "legacy"),
+  fastqtl_args = list()
 )
 }
 \arguments{
@@ -41,10 +43,16 @@ for a phenotype (default 20)}
 \item{output_dir}{Directory for Parquet output (default "./qtl_results")}
 
 \item{verbose}{Logical; print per-phenotype progress messages (default FALSE)}
+
+\item{engine}{Select the legacy regression workflow or the native FastQTL cis
+engine.}
+
+\item{fastqtl_args}{Named arguments for \code{fastqtl_cis()} overriding inherited
+settings.}
 }
 \value{
-List with elements: stepwise (Arrow dataset), allbutone (NULL),
-stepwise_dir, allbutone_dir
+List with elements stepwise (Arrow dataset), allbutone (NULL),
+stepwise_dir, allbutone_dir. Native scans stream chromosome/step partitions.
 }
 \description{
 A convenience wrapper around \code{run_conditional_qtl()} that disables

@@ -19,7 +19,10 @@ run_conditional_qtl(
   ncores = 1,
   ncores_phenos = 1,
   output_dir = "./qtl_results",
-  verbose = FALSE
+  verbose = FALSE,
+  engine = c("fastqtl", "legacy"),
+  fastqtl_args = list(),
+  permute_conditioning = FALSE
 )
 }
 \arguments{
@@ -55,10 +58,19 @@ for a phenotype; phenotypes with fewer SNPs are skipped with a warning
 
 \item{verbose}{Logical; print per-phenotype progress messages (default FALSE).
 Abnormal events (e.g. sd=0, no cis-SNPs) are always emitted as warnings.}
+
+\item{engine}{Execute native joint scans (default) or the legacy R workflow.}
+
+\item{fastqtl_args}{Named arguments for \code{fastqtl_cis()} overriding inherited
+settings. Use \code{mode = "permutation"} to add initial permutation inference.}
+
+\item{permute_conditioning}{Run permutations during conditional fits too
+(default FALSE). Requires the native engine and permutation mode.}
 }
 \value{
 List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
-stepwise_dir, allbutone_dir
+stepwise_dir, allbutone_dir. Native scans stream Hive chromosome/step
+partitions and omit SNP-wise BH FDR.
 }
 \description{
 Performs conditional cis-QTL analysis using stepwise conditioning and

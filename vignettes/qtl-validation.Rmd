@@ -1,0 +1,539 @@
+---
+title: "Validating cis-QTL results against FastQTL and PLINK"
+output:
+  rmarkdown::html_document:
+    toc: true
+    toc_depth: 2
+    code_folding: hide
+vignette: >
+  %\VignetteIndexEntry{Validating cis-QTL results against FastQTL and PLINK}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = FALSE, fig.width = 6, fig.height = 4)
+data_dir <- system.file("extdata", "qtl-validation", package = "bigQTL")
+code_file <- file.path("..", "inst", "extdata", "qtl-validation", "benchmark_calls.R")
+if (!file.exists(code_file)) code_file <- file.path(data_dir, "benchmark_calls.R")
+knitr::read_chunk(code_file)
+read_evidence <- function(file, ...) {
+  read.csv(file.path(data_dir, file), check.names = FALSE, ...)
+}
+plot_agreement <- function(reference, bigqtl, label) {
+  limits <- range(-log10(c(reference, bigqtl)), finite = TRUE)
+  plot(-log10(reference), -log10(bigqtl), xlim = limits, ylim = limits,
+       asp = 1, pch = 19, col = grDevices::adjustcolor("#235789", alpha.f = 0.65),
+       xlab = paste(label, "-log10(p)"), ylab = "bigQTL -log10(p)")
+  abline(0, 1, col = "grey50", lty = 2)
+}
+```
+
+This vignette summarizes recorded validation runs of bigQTL's native cis-QTL
+engine. The tables and plots are rendered from packaged CSV summaries so the
+vignette can be built offline. The repository benchmark scripts generate the
+full comparison outputs. Code blocks are collapsed by default; use their
+**Code** buttons to expand them. The core model illustrations are read from
+the same source file used by the benchmark harnesses, rather than duplicated
+in the vignette. Rendering never evaluates those benchmark calls.
+
+The recorded benchmark measurements are unchanged by the shell/R runner
+refactor; they have not been retimed.
+
+## Start here: install and reproduce
+
+The workflow is: install software, download and align the public inputs, run
+matched models, inspect agreement, then compare timings. The commands below
+run from a **Git checkout**, because the benchmark scripts and full result
+records are excluded from the installed R package. Rendering this vignette
+uses the recorded results; it never downloads data or launches benchmarks.
+
+### Operating system and software
+
+The automated workflow supports **Linux x86-64 and R 4.2 or newer**. It uses C++17 to compile bigQTL. For example, on Ubuntu
+24.04, install the system prerequisites once:
+
+```{bash os-prerequisites, eval = FALSE, echo = TRUE}
+sudo apt-get update
+sudo apt-get install -y git curl unzip build-essential gfortran cmake pkg-config \
+  r-base r-base-dev pandoc \
+  libcurl4-openssl-dev libssl-dev libxml2-dev libzstd-dev liblz4-dev \
+  libbz2-dev liblzma-dev
+git clone --branch plan/fastqtl-fbm https://github.com/ImmuneAxisa/bigQTL.git
+cd bigQTL
+```
+
+An existing checkout can be used directly. The runner records its commit,
+working-tree status and script hashes. Allow at least 8 GB RAM and 12 GB free
+disk for software, full-chromosome inputs, archived builds and retained
+outputs. Installation can take substantially longer than a scan, especially
+if Arrow must compile libarrow from source. Use `R --version` and
+`Rscript --version` to check the selected executables first. Python 3.9 or
+newer is needed only for the historical fresh-process/RSS profiler; on Ubuntu
+install it with `sudo apt-get install -y python3` when using that profile.
+
+The shell entry point installs R dependencies into its own library. R dependencies include `bigstatsr`, `bigsnpr`,
+`arrow` with Parquet support, `Rcpp`, `RcppArmadillo`, `rmio`, `jsonlite`,
+`digest`, `data.table`, `knitr`, `rmarkdown`, `dplyr`, `nlshrink`, and
+`filelock` for the older builds and native PGEN reader `pgenlibr`; transitive
+dependencies are installed too. Existing
+compatible R packages are reused and `sessionInfo()` is saved. R dependencies
+come from CRAN and are **not a locked environment**; the recorded runs used
+R 4.5.3, bigstatsr 1.6.2, bigsnpr 1.12.21 and Arrow 25.0.1. Preparation now
+uses `pgenlibr` 0.7.1, installed from a SHA-256-verified CRAN source archive.
+There is no Python environment, pip, NumPy or reticulate requirement for
+preparation or the standard/full comparisons. The only retained Python files
+are `run_arrow_output.py` and `profile_rss.py`: they execute fresh benchmark
+processes and sample process-tree RSS, using only Python's standard library.
+
+The runner also downloads and verifies these exact external executables:
+
+| Tool | Pin and purpose |
+|---|---|
+| FastQTL v2.184_gtex | `francois-a/fastqtl` commit `3af620bac046b6e4ec06e26c95c7135e6d415c80`, shipped `bin/fastQTL.static` |
+| bgzip / tabix | Shipped executables from the same commit, for FastQTL input indexing |
+| PLINK 2 | `v2.0.0-b.1.5`, `plink2_linux_x86_64.zip`, supporting `--glm mperm` |
+
+All four executables and the PLINK archive have hard-coded SHA-256 checks in
+`benchmarks/reproduce_validation.R`. This uses the shipped FastQTL binary;
+its original compiler flags are unknown. An arbitrary older PLINK 2 release
+may not support the permutation command used here.
+
+### One command, with short and full profiles
+
+Start with the smoke profile. It uses all eight features and all their SNPs,
+but only 32 permutations and one timed repeat after warm-up:
+
+```{bash smoke-workflow, eval = FALSE, echo = TRUE}
+export BENCH_WORK="$HOME/bigqtl-validation"
+bash benchmarks/reproduce_validation.sh --work-dir "$BENCH_WORK" --profile smoke
+```
+
+Use the **standard** profile for the eight-feature FastQTL and PLINK comparisons
+at 1,000 permutations. The **full** profile adds all 301 chr18 features for
+nominal mapping and the four-feature conditioning comparison. Both profiles
+install and prepare everything automatically; cached downloads are reused.
+
+```{bash full-workflow, eval = FALSE, echo = TRUE}
+bash benchmarks/reproduce_validation.sh --work-dir "$BENCH_WORK" --profile standard
+bash benchmarks/reproduce_validation.sh --work-dir "$BENCH_WORK" --profile full
+```
+
+Choose one profile; running standard first is optional. The standard FastQTL
+comparison uses five timed repeats per method after warm-up; PLINK and the
+full-profile nominal/conditioning comparisons use three. All analysis,
+BLAS and Arrow thread limits are one. These are sequential benchmarks;
+do not run profiles simultaneously when comparing timings. Allow tens of
+minutes or longer for full permutation comparisons on a small CPU allocation.
+The smoke profile checks the pipeline and cannot validate the precision of
+the 1,000-permutation results.
+
+Current full-profile nominal repeats share an R process; conditional repeats
+use fresh R processes. The historical Arrow profile reproduces the fresh-process
+design of the recorded 301-feature timing table.
+
+Use `--dry-run` to list all planned commands without installing, downloading,
+formatting, fitting or timing anything. Use `--prepare-only` to stop after
+installation and formatting. Use
+`--skip-install` only when the R dependencies and the intended bigQTL
+build are already installed; set `R_LIBS` if that build is in a separate
+library. `--data-dir /absolute/path/to/cache` reuses a preparation cache
+independently of the software/output directory. No benchmark overwrites a
+previous run: results go into a new UTC-stamped subdirectory of
+`$BENCH_WORK/results/`.
+
+### What download and formatting do
+
+`prepare_geuvadis.R` downloads the five source assets directly from
+tensorQTL's pinned example commit: chromosome 18 `.pgen`, `.pvar`, `.psam`,
+expression `.bed.gz`, and covariates `.txt`. It verifies their expected sizes
+and SHA-256 hashes before use. Source assets occupy approximately 81 MB.
+The first eight features are selected in BED order; the full profile selects
+all 301. Samples in expression and covariates are reordered to the same
+445-donor PSAM order, with duplicate/mismatched IDs rejected.
+
+The script selects the union of inclusive cis intervals, decodes ALT dosages
+directly in R using `pgenlibr`, removes wholly missing or constant variants, and mean-imputes
+missing dosages once during preparation if needed. The recorded panels
+required **zero imputations**. These checks occur outside the timed scan;
+the native fitter expects finite, already-imputed input. Standard hard-call
+FBM.code256 inputs can instead be prepared with
+`bigsnpr::snp_fastImputeSimple(..., method = "mean2")` before mapping.
+
+| Prepared file | Contents |
+|---|---|
+| `samples.tsv` | Sample IDs in analysis order |
+| `expression.tsv` | Sample ID followed by one column per feature |
+| `covariates.tsv` | Sample ID followed by the 26 supplied covariates |
+| `coordinates.tsv` | Feature ID, chromosome, start and end; here both equal the one-based TSS |
+| `variants.tsv` | Chromosome, position, variant ID, REF (`allele2`), ALT (`allele1`) |
+| `dosages.f32` | Little-endian float32 ALT dosages, samples contiguous within each variant column |
+| `inputs.json` | Asset hashes, dimensions, window, imputation count and preparation timings |
+
+The R harness constructs `bigPheno` once and maps `dosages.f32` read-only as
+an `n_samples` by `n_variants` float FBM. The eight-feature file is about 16 MB;
+the full-chromosome file is about 600 MB. For FastQTL only, `--reference`
+also creates a DS VCF, BED and covariate file using those same reordered
+values, then bgzip-compresses and tabix-indexes the VCF/BED. PLINK subsets the
+original PGEN to the same variant IDs; it does not round-trip through VCF.
+The runner then verifies exact equality of every decoded PLINK/native dosage.
+None of these format conversions is included in scan timing.
+
+### Matched analysis settings
+
+Marginal comparisons use an intercept and the 26 supplied covariates, with
+**no additional PCA or RINT**. bigQTL calls the low-level `fastqtl_cis()`;
+legacy comparisons explicitly request `engine = "legacy"` and
+`do_rint = FALSE`. Using wrapper defaults would add preprocessing and change
+the comparison. Covariates need not follow any particular paper: users can
+supply their precomputed matrix. Likewise, custom cis intervals can be
+encoded in start/end with `cis_window = 0`.
+
+The benchmark uses two-sided additive linear regression, ALT as effect allele,
+and the same inclusive TSS +/- 1,000,000-base locus for every comparison.
+FastQTL uses `--threshold 1` for nominal output and `--permute 1000` for
+fixed-count permutations. PLINK uses `--glm omit-ref hide-covar`, adding
+`mperm=1000` for permutations. PLINK runs separately for each feature against
+its own SNP list so its maximum-statistic family is the cis locus, rather
+than all variants in the panel. bigQTL/FastQTL use seed 123456; PLINK uses
+123456 plus the feature index. Seeds do not synchronize their random streams.
+
+The conditioning comparison first ranks untransformed marginal leads, then
+screens up to 40 candidates with the legacy RINT stepwise model and keeps
+the first four features with multiple signals. Both engines then apply RINT,
+the 26 supplied covariates, `pval_threshold = 0.001`, `min_snps = 20`,
+`max_steps = 5` additional steps, and stepwise plus all-but-one scans.
+Conditioning uses nominal tests without permutations. The selection manifest
+saves every chosen feature and variant; three features hit the step cap.
+
+### Core code used by the harnesses
+
+These folded R blocks are loaded with `knitr::read_chunk()` from
+`inst/extdata/qtl-validation/benchmark_calls.R`. Both `run_geuvadis.R` and
+`run_plink_geuvadis.R` source that file. Expanding a block shows the actual
+model call or CLI arguments used by those scripts. All three illustration
+chunks have `eval = FALSE`; knitting only displays their source.
+
+The native call makes its output mode explicit: a directory writes Parquet,
+while `NULL` returns all SNP statistics and the lead summary in memory.
+The recorded PLINK timing comparison uses `NULL`, not a gene-summary-only run.
+
+```{r benchmark-native, eval = FALSE, echo = TRUE}
+```
+
+FastQTL uses the same prepared donors, dosages, covariates and cis window.
+
+```{r benchmark-fastqtl, eval = FALSE, echo = TRUE}
+```
+
+PLINK receives a feature-specific cis SNP list and ALT-effect coding.
+
+```{r benchmark-plink, eval = FALSE, echo = TRUE}
+```
+
+## GEUVADIS design
+
+The benchmark uses the public tensorQTL GEUVADIS example at commit
+`0c4db65a0cdc47f3b824ae530b89d270ef5e0096`. The marginal comparisons use the supplied expression scale without extra RINT:
+445 aligned donors, 26 supplied covariates, float32 ALT dosages, and
+inclusive ±1 Mb windows. The first eight chr18 phenotypes in BED order cover
+9,047 variants and 61,550 phenotype–variant pairs. The full chr18 nominal
+workload covers 301 phenotypes and 2,927,819 pairs.
+[Input preparation and run manifests](https://github.com/ImmuneAxisa/bigQTL/tree/5d2c1d0/benchmarks)
+
+## FastQTL nominal agreement
+
+A fresh comparison of the current native build against the pinned FastQTL
+v2.184_gtex executable matched all 61,550 SNP–feature pairs and all eight leads.
+Both tools fit the supplied phenotype jointly with the same covariates.
+Agreement is assessed at numerical/output precision, rather than bitwise
+equality to the CLI's printed values.
+
+```{r fastqtl-current-summary}
+knitr::kable(read_evidence("fastqtl-current-summary.csv"), digits = 10)
+```
+
+```{r fastqtl-nominal, fig.cap = "FastQTL and current bigQTL nominal p-values. The deterministic rank-spaced sample includes all eight leads; the dashed line marks equality."}
+fq_pairs <- read_evidence("fastqtl-current-plot.csv")
+plot_agreement(fq_pairs$fastqtl_p, fq_pairs$native_p, "FastQTL")
+```
+
+The plot contains `r nrow(fq_pairs)` sampled points; the summary above uses all
+61,550 pairs. The small differences are consistent with FastQTL's numerical
+and printed precision. The historical full chr18 run also matched all
+2,927,819 pairs, with maximum absolute log10 p difference
+$2.70 \times 10^{-6}$.
+[Fresh nominal validation](https://github.com/ImmuneAxisa/bigQTL/blob/5d2c1d0/benchmarks/fastqtl-current-nominal.json)
+
+## FastQTL permutation agreement
+
+Each shuffle applies the same donor permutation to the phenotype across all of
+its cis variants. A locus-wide empirical p-value is `(b + 1) / (B + 1)`,
+where `b` counts permutations whose strongest cis association meets or
+exceeds the observed strongest association and `B` is the number of shuffles.
+At 1,000 shuffles the floor is `1 / 1001`. The FastQTL beta approximation fits
+the distribution of locus-wide permutation extremes and can estimate
+probabilities below the empirical floor.
+
+In the saved eight-phenotype comparison, bigQTL and FastQTL selected the same
+lead and matched the cis variant count for every phenotype. The two
+implementations drew independent permutation sequences even though the
+benchmark supplied the same seed. Six empirical p-values in each tool were at
+the floor, and the other two differed by one exceedance, allowing for CLI
+rounding.
+
+```{r fastqtl-beta, fig.cap = "FastQTL and bigQTL beta-adjusted p-values for all eight saved GEUVADIS leads. The dashed line marks equality."}
+leads <- read_evidence("fastqtl-historical-leads.csv")
+plot_agreement(leads$fastqtl_beta_p, leads$native_beta_p, "FastQTL")
+```
+
+Across these eight leads, log-scale Pearson correlation was 0.999854 and
+Spearman correlation was 1. The median absolute log10 difference was 0.073 and
+the maximum was 0.449 (2.81-fold). The wide p-value range and small number of
+loci limit what this correlation says about tail calibration.
+[Paired lead data](https://github.com/ImmuneAxisa/bigQTL/blob/5d2c1d0/benchmarks/univlinreg-permutation-comparison.csv)
+
+A separate test fixture supplies the same permutation indices to both
+implementations. It checks matching leads, cis counts, empirical p-values
+within $10^{-6}$ (CLI precision), and beta-adjusted p-values within 0.02 in
+log10 p.
+[Shared-permutation fixture](https://github.com/ImmuneAxisa/bigQTL/blob/5d2c1d0/tests/testthat/test-fastqtl.R)
+
+## PLINK 2 agreement
+
+The PLINK 2 comparison uses v2.0.0-b.1.5LM (30 Nov 2026) and tests the same eight GEUVADIS phenotypes. The harness
+uses additive dosage regression with the 26 covariates and explicitly passes
+each phenotype's cis variant list to PLINK 2, making that list the test family
+for `--glm mperm=1000`. It matches output by phenotype and variant, checks
+sample counts, and verifies that the modeled allele is ALT in both tools. All
+4,025,915 dosage entries agree across the PGEN panel and the bigQTL matrix.
+These entries are 0, 1, or 2, so the benchmark covers integral dosages.
+BigQTL's seed is 123456. PLINK 2 uses 123457–123464 in phenotype order, with
+independent permutation streams.
+
+```{r plink-summary}
+plink <- read_evidence("plink-summary.csv")
+knitr::kable(plink, digits = 10, align = c("l", "r"), caption = "Nominal agreement across the full PLINK 2 comparison.")
+```
+
+```{r plink-nominal, fig.cap = "PLINK 2 and bigQTL nominal p-values. Points sample the PLINK 2 p-value ranks and include each phenotype's lead. The dashed line marks equality."}
+plink_pairs <- read_evidence("plink-plot.csv")
+plot_agreement(plink_pairs$p_plink2, plink_pairs$p_bigQTL, "PLINK 2")
+```
+
+```{r plink-empirical, fig.width = 7, fig.cap = "Independent 1,000-permutation estimates on the plotted SNP sample. The EMP2 panel excludes pairs equal to 1 in both tools."}
+old_par <- par(mfrow = c(1, 2))
+plot(plink_pairs$emp1_plink2, plink_pairs$emp1_bigQTL,
+     xlab = "PLINK 2 EMP1", ylab = "bigQTL EMP1", pch = 19, cex = 0.4,
+     col = grDevices::adjustcolor("#235789", alpha.f = 0.4), xlim = c(0, 1), ylim = c(0, 1))
+abline(0, 1, col = "grey50", lty = 2)
+keep <- pmin(plink_pairs$emp2_plink2, plink_pairs$emp2_bigQTL) < 1
+plot(plink_pairs$emp2_plink2[keep], plink_pairs$emp2_bigQTL[keep],
+     xlab = "PLINK 2 EMP2", ylab = "bigQTL EMP2", pch = 19, cex = 0.6,
+     col = "#235789", xlim = c(0, 1), ylim = c(0, 1))
+abline(0, 1, col = "grey50", lty = 2)
+par(old_par)
+```
+
+PLINK 2 reports `EMP1` for the individual variant. Its `EMP2` uses the
+maximum test statistic across that phenotype's cis variants in each
+permutation. The analogous bigQTL per-variant fields are `p_perm` and
+`p_emp2`. At the lead, the max-statistic comparison gives the empirical
+locus-wide p-value. PLINK 2's output supplies empirical values, while the
+FastQTL comparison above evaluates the separate locus-wide beta approximation.
+
+In the current API, `p_emp2` is also the lead's FastQTL-style empirical
+locus p-value; the redundant `p_empirical` field has been removed. The
+calculation uses an inclusive absolute-correlation comparison, with the
+existing eight-machine-epsilon relative roundoff guard. It omits PLINK's
+additional squared-t tie tolerance. EMP1 still uses PLINK-style half ties,
+so numerical boundary cases can differ. The beta fit continues to use the
+same original permutation extrema. The recorded comparisons above predate
+this naming/comparison cleanup and remain labelled evidence from those builds.
+
+
+```{r plink-permutation-summary}
+knitr::kable(read_evidence("plink-permutations.csv"), digits = 5,
+             caption = "Empirical p-value agreement across all paired rows.")
+```
+
+The EMP2 correlation over all pairs is influenced by the large mass at 1.
+Only 1,872 pairs have EMP2 below 1 in at least one tool; that subset is
+reported separately. The empirical estimates share the 1/1001 floor. Their discrepancies reflect
+independent shuffles and each tool's permutation implementation. The
+correlations summarize agreement across the tested phenotype–variant pairs.
+At p = 0.5, 1,000 draws give a standard error of roughly 0.016 for one
+estimate, or 0.022 for the difference between two independent estimates.
+The lead table shows the locus-wide empirical probabilities for all eight
+phenotypes.
+
+```{r plink-leads}
+knitr::kable(read_evidence("plink-leads.csv"), digits = 6)
+```
+
+[PLINK 2 run manifest](https://github.com/ImmuneAxisa/bigQTL/blob/5d2c1d0/benchmarks/plink-results.json)
+
+## Timing on GEUVADIS
+
+```{r timings}
+knitr::kable(read_evidence("timings.csv"), digits = 3)
+```
+
+The historical eight-phenotype FastQTL comparisons used five timed repeats
+after one warm-up, one worker, and 1,000 permutations per phenotype for the
+permutation rows. The timed R methods start with a constructed file-backed
+matrix and the CLI methods parse input and write TSV. The permutation row for
+bigQTL retains results in memory. Input preparation, indexing, and FBM setup
+were measured separately. These comparisons describe the earlier native build.
+[Historical run manifest](https://github.com/ImmuneAxisa/bigQTL/blob/5d2c1d0/benchmarks/geuvadis-8-run.json)
+
+The 301-phenotype benchmark used three timed repeats in fresh processes with
+randomized method order, one worker and one BLAS thread. Timings cover result
+assembly and Parquet output, with FBM setup measured separately. Native Arrow
+output preserved all 2,927,819 keyed SNP statistics and 301 lead rows exactly
+relative to the preceding native implementation. Output schema and packaging
+differ across the three methods.
+[Arrow nominal run](https://github.com/ImmuneAxisa/bigQTL/blob/5d2c1d0/benchmarks/arrow-output-nominal.json)
+
+The joint conditioning workload used four features selected for multiple
+signals, with RINT and stepwise and all-but-one scans. Both engines selected the
+same 22 variants in order. The three timed fresh-process repeats include both
+scans and Parquet output, with input parsing and FBM setup measured separately.
+[Joint conditioning design and results](https://github.com/ImmuneAxisa/bigQTL/blob/5d2c1d0/benchmarks/geuvadis-joint.md)
+
+The current PLINK timing rows use one warm-up and three timed repeats in
+randomized, sequential order with one analysis/BLAS/Arrow thread. PLINK 2 is
+launched once per feature so its max(T) family is exactly that cis interval;
+its timing includes eight launches, reading PGEN/covariates/phenotypes and
+writing TSV. bigQTL starts from the prepared FBMs and returns SNP results in
+memory. Conversion and setup are excluded and recorded separately. bigQTL's
+permutation result also includes the FastQTL beta approximation, which PLINK's
+EMP1/EMP2 report does not supply. These are workflow timings, not an isolated
+regression-kernel comparison. On this panel PLINK was faster nominally and
+bigQTL was faster with 1,000 permutations. The historical FastQTL rows refer
+to an earlier native build and should not be combined with current rows to
+claim a new controlled head-to-head speedup.
+
+## Inspect the reproduced reports
+
+Current native SNP and lead outputs use a single `step` field and `step=`
+Hive partitions. Archived runs can contain the former `round` field;
+the historical comparison reader normalizes it to `step` when aligning
+statistics. The saved historical reports keep their original schemas.
+
+Every runner invocation prints its output directory. `workflow.json` records
+source and script identities, tool hashes, executed commands and log paths.
+Numbered logs retain installation, conversion and CLI diagnostics. The main
+report locations within that directory are:
+
+| Path | What to inspect |
+|---|---|
+| `fastqtl-nominal/fastqtl-current-nominal.json` | All-pair nominal differences and lead agreement |
+| `fastqtl-nominal/fastqtl-current-nominal-pairs.csv.gz` | Full joined nominal statistics |
+| `fastqtl-timings/summary.csv`, `timings.csv`, `run.json` | Timed repeats, setup and software/hardware information |
+| `fastqtl-timings/nominal_comparison.csv` | Pair identity and nominal tolerance gates, including legacy |
+| `fastqtl-timings/permutation_comparison.csv` | Per-feature empirical/beta p-values, shapes and effective degrees of freedom |
+| `plink/plink-results.json`, `plink/plink-nominal-pairs.csv.gz` | PLINK nominal, SNP EMP1 and locus EMP2 comparisons and timings |
+| `plink-dosages.json` | Exact decoded dosage check over the whole selected panel |
+| `chr18-nominal/` | Full profile: nominal output and comparison across all 301 features |
+| `joint-current/selection.json`, `results.json` | Full profile: screened features, conditional parity, timing and independent `lm()` checks |
+
+Nominal checks require identical phenotype/SNP keys and leads. The general
+harness uses absolute-plus-relative tolerances of `1e-6 + 1e-5 * abs(reference)`
+for beta/SE and `1e-3` for absolute log10 p differences. The separate current
+FastQTL and PLINK comparisons also report maximum differences over all pairs.
+CLI printed precision limits the comparison. Permutation estimates use
+independent shuffles: inspect their correlations and absolute differences,
+the empirical floor `1 / (n_perm + 1)`, and beta-fit shapes. Exact empirical
+or beta p-value equality is not an acceptance criterion across independent
+random streams. The historical plots below remain recorded evidence; running
+the workflow generates new reports without replacing those packaged CSVs.
+
+### Run the individual stages manually
+
+The runner is a convenience layer around standalone scripts. After a normal
+installation/preparation run, these commands need no manually supplied tool
+or PGEN paths. Use a fresh `MANUAL_OUT` directory each time:
+
+```{bash individual-stages, eval = FALSE, echo = TRUE}
+export BENCH_WORK="$HOME/bigqtl-validation"
+export PATH="$BENCH_WORK/tools:$PATH"
+export R_LIBS_USER="$BENCH_WORK/r-library"
+export FASTQTL_BIN="$BENCH_WORK/tools/fastQTL.static"
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 ARROW_NUM_THREADS=1
+export BIGQTL_BENCH_MAP_DOSAGES=1
+DATA="$BENCH_WORK/data"
+PANEL="$DATA/genes-8-window-1000000"
+PFILE="$DATA/assets/GEUVADIS.445_samples.GRCh38.20170504.maf01.filtered.nodup.chr18"
+MANUAL_OUT="$BENCH_WORK/manual-$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "$MANUAL_OUT"
+
+# Download, verify, align, decode, impute if needed, export and index.
+Rscript benchmarks/prepare_geuvadis.R "$DATA" --reference
+Rscript benchmarks/compare_fastqtl_current.R \
+  "$PANEL" "$FASTQTL_BIN" "$MANUAL_OUT/fastqtl-nominal"
+
+# Five timed repeats plus warm-up, 1,000 permutations (the defaults).
+Rscript benchmarks/run_geuvadis.R "$PANEL"
+
+# Three timed repeats plus warm-up, 1,000 permutations (the defaults).
+Rscript benchmarks/run_plink_geuvadis.R \
+  "$PANEL" "$PFILE" "$BENCH_WORK/tools/plink2" "$MANUAL_OUT/plink"
+Rscript benchmarks/check_plink_dosages.R \
+  "$PANEL" "$MANUAL_OUT/plink/panel" "$MANUAL_OUT/plink-dosages.json"
+```
+
+If `--data-dir` or `--skip-install` was used, substitute that data directory,
+R library. The full and historical profiles automate
+the additional nominal/conditioning commands too; `workflow.json` contains
+the exact expanded commands for every stage.
+
+### Reproduce the historical source builds
+
+A current checkout should not be expected to reproduce an older implementation's
+timing. The **historical** profile installs the following committed sources
+into separate libraries, without switching or modifying the checkout:
+
+| Recorded comparison | bigQTL sources |
+|---|---|
+| Original eight-feature FastQTL timing | `dac84cd`, harness `1b77908` |
+| Compiled bigstatsr/FastQTL permutation agreement | `bb04656`, harness `fe00232` |
+| 301-feature Arrow versus previous native versus legacy | Previous native/legacy `75344eb`, Arrow `39daea9` |
+| Four-feature joint conditioning timing | Legacy `39daea9`, native `1063be3` |
+| Recorded nominal FastQTL / PLINK comparison | `6f9825b` |
+
+Full 40-character commit IDs are pinned in the R workflow. It first runs the current
+standard comparisons, then prepares the full chromosome, builds the archived
+packages and reruns the historical comparisons. It uses matching older
+harnesses where the output API changed, including the former `p_empirical`
+field. The historical nominal FastQTL record is refreshed by the current
+nominal comparison script against the archived installed build. Historical
+PLINK results retain the earlier EMP2 numerical comparison rule discussed above.
+
+```{bash historical-workflow, eval = FALSE, echo = TRUE}
+bash benchmarks/reproduce_validation.sh \
+  --work-dir "$BENCH_WORK" --profile historical
+```
+
+Use a full Git clone, or fetch the missing history if an archive commit is
+unavailable in a shallow clone (`git fetch --unshallow origin`). Historical
+libraries share the installed R dependencies, rather than recreating an
+entire old operating system. New timings will depend on hardware, compiler,
+R/dependency versions and filesystem/cache state. Recorded JSON manifests
+identify the original environment and output scope; benchmark the same
+workload and interpret medians/ranges within a controlled run.
+
+### Render the vignette offline
+
+After installation, render the recorded report without downloading or
+recomputing anything:
+
+```{bash render-report, eval = FALSE, echo = TRUE}
+export R_LIBS_USER="$BENCH_WORK/r-library"
+Rscript -e 'rmarkdown::render("vignettes/qtl-validation.Rmd", output_dir = "../validation-html")'
+```
+
+Alternatively, `R CMD build .` builds both package vignettes; install the
+resulting source tarball to view this one with
+`vignette("qtl-validation", package = "bigQTL")`. Recomputed full statistics
+and timings remain in the runner's output directory for review.

@@ -1,0 +1,7 @@
+{
+  "samples": 445,
+  "variants": 9047,
+  "exact_equal_values": 4025915,
+  "non_integral_values": 0,
+  "dosages_f32_sha256": "a1d41cb33eab3d1781fa29138bb5f2ec0d17254f3a0edfeaa0493dea09e0e261"
+}

@@ -1,0 +1,258 @@
+{
+  "purpose": "Reproduction workflow smoke validation; these timings do not replace the historical benchmark tables.",
+  "date_utc": "2026-12-04",
+  "native_source_base": "d931bd68b146ec999f9135db9c1e86d926a48369",
+  "workflow_source": "New reproduction runner and vignette in the working tree; native fitter unchanged.",
+  "installation": {
+    "python": "Fresh virtual environment, numpy 2.5.5 and pgenlib 0.95.2 installed from wheels",
+    "R": "R 4.5.3; existing compatible R dependencies reused; fresh bigQTL source installation",
+    "inputs": "All five GEUVADIS assets downloaded to a new cache, hash checked, aligned, decoded and formatted",
+    "external_tools": "Pinned executable downloads verified by SHA256"
+  },
+  "profile": "smoke",
+  "permutations": 32,
+  "timed_repeats": 1,
+  "warmups_per_method": 1,
+  "workflow_steps": [
+    {
+      "label": "python-venv",
+      "exit_status": 0
+    },
+    {
+      "label": "python-dependencies",
+      "exit_status": 0
+    },
+    {
+      "label": "r-dependencies",
+      "exit_status": 0
+    },
+    {
+      "label": "install-bigqtl",
+      "exit_status": 0
+    },
+    {
+      "label": "python-versions",
+      "exit_status": 0
+    },
+    {
+      "label": "r-versions",
+      "exit_status": 0
+    },
+    {
+      "label": "plink-version",
+      "exit_status": 0
+    },
+    {
+      "label": "prepare-eight",
+      "exit_status": 0
+    },
+    {
+      "label": "fastqtl-nominal-agreement",
+      "exit_status": 0
+    },
+    {
+      "label": "fastqtl-timings",
+      "exit_status": 0
+    },
+    {
+      "label": "plink-comparison",
+      "exit_status": 0
+    },
+    {
+      "label": "plink-input-dosages",
+      "exit_status": 0
+    }
+  ],
+  "tool_sha256": {
+    "fastQTL.static": "d09fa0746561d6371c95ca44f12f34e014f849f38a9c636e8edcf8920e635ae7",
+    "bgzip": "f45d29d30864019299f643527bfcf5581d523d1aeea1b4141cf8a3bc79103b13",
+    "tabix": "c5eb51dec22bab1855d3dd771bbfabf373433ddcf3327d65339882db23325358",
+    "plink2": "6383e2c71afd3511f83fe73e51733c29fe5fa5f50e09b46defab783efa0d09b3"
+  },
+  "input_counts": {
+    "samples": 445,
+    "phenotypes": 8,
+    "variants": 9047,
+    "covariates": 26,
+    "mean_imputed_dosages": 0
+  },
+  "fastqtl_nominal": {
+    "pairs": 61550,
+    "max_abs_log10_p": 2.183077500883535e-06,
+    "max_abs_beta": 5.242867324173339e-07,
+    "max_abs_se": 5.013652832619453e-07
+  },
+  "all_fastqtl_leads_match": true,
+  "nominal_parity": [
+    {
+      "comparator": "native_nominal_parquet",
+      "pairs": "61550",
+      "matched": "61550",
+      "max_abs_beta": "0",
+      "max_abs_se": "0",
+      "max_abs_log10_p": "0",
+      "pass": "TRUE"
+    },
+    {
+      "comparator": "current_nominal_parquet",
+      "pairs": "61550",
+      "matched": "61550",
+      "max_abs_beta": "2.57238674805649e-13",
+      "max_abs_se": "6.222800053024e-14",
+      "max_abs_log10_p": "6.32383034826489e-13",
+      "pass": "TRUE"
+    },
+    {
+      "comparator": "fastqtl_nominal_cli",
+      "pairs": "61550",
+      "matched": "61550",
+      "max_abs_beta": "5.24286732417334e-07",
+      "max_abs_se": "5.01365283261945e-07",
+      "max_abs_log10_p": "2.18307750088353e-06",
+      "pass": "TRUE"
+    }
+  ],
+  "plink_comparison": {
+    "cis_pairs": 61550,
+    "nominal": {
+      "max_abs_log10_p": 2.159524900014e-06,
+      "max_abs_beta": 4.999767743569e-07,
+      "max_abs_se": 4.999909117842e-07
+    },
+    "emp1": {
+      "pearson_r": 0.9451137105328,
+      "mean_abs_error": 0.07336537205357,
+      "p95_abs_error": 0.2121212424242,
+      "max_abs_error": 0.5151517575758
+    },
+    "emp2": {
+      "pearson_r": 0.9964012243336,
+      "mean_abs_error": 0.0009999273890653,
+      "p95_abs_error": 0,
+      "max_abs_error": 0.2727275757576
+    },
+    "emp2_below_one": 1568,
+    "emp2_below_one_mean_abs_error": 0.03925097627358
+  },
+  "plink_dosages": {
+    "samples": 445,
+    "variants": 9047,
+    "exact_equal_values": 4025915,
+    "non_integral_values": 0,
+    "dosages_f32_sha256": "a1d41cb33eab3d1781fa29138bb5f2ec0d17254f3a0edfeaa0493dea09e0e261"
+  },
+  "joint_check": {
+    "timed_repeats_per_engine": 1,
+    "stepwise_rows": 240322,
+    "allbutone_rows": 240322,
+    "independent_lm_models": 44,
+    "max_abs_pvalue_difference": 4.354294702579864e-13
+  },
+  "archived_arrow_eight_feature_check": {
+    "timed_repeats_per_method": 1,
+    "parity": {
+      "status": 0,
+      "sampled_peak_tree_rss_bytes": 307867648,
+      "new": {
+        "pairs": 61550,
+        "files": 1,
+        "columns": [
+          "pheno",
+          "chromosome",
+          "snp",
+          "beta",
+          "se",
+          "t_stat",
+          "pvalue",
+          "round"
+        ],
+        "chromosomes": [
+          "chr18"
+        ]
+      },
+      "new_shard_rows": 61550,
+      "old_native": {
+        "pairs": 61550,
+        "files": 1,
+        "columns": [
+          "pheno",
+          "snp",
+          "beta",
+          "se",
+          "t_stat",
+          "pvalue",
+          "fdr",
+          "round"
+        ],
+        "identical_keys": true,
+        "pass": true,
+        "statistics": {
+          "beta": {
+            "max_abs": 0,
+            "pass": true
+          },
+          "se": {
+            "max_abs": 0,
+            "pass": true
+          },
+          "t_stat": {
+            "max_abs": 0,
+            "pass": true
+          },
+          "pvalue": {
+            "max_abs": 0,
+            "pass": true
+          }
+        },
+        "max_abs_log10_p": 0
+      },
+      "legacy": {
+        "pairs": 61550,
+        "files": 8,
+        "columns": [
+          "step",
+          "conditioning_snps",
+          "snp",
+          "beta",
+          "se",
+          "t_stat",
+          "pvalue",
+          "fdr",
+          "pheno"
+        ],
+        "identical_keys": true,
+        "pass": true,
+        "statistics": {
+          "beta": {
+            "max_abs": 2.5724e-13,
+            "pass": true
+          },
+          "se": {
+            "max_abs": 6.2228e-14,
+            "pass": true
+          },
+          "t_stat": {
+            "max_abs": 4.734e-13,
+            "pass": true
+          },
+          "pvalue": {
+            "max_abs": 1.1802e-13,
+            "pass": true
+          }
+        },
+        "max_abs_log10_p": 6.3238e-13
+      },
+      "native_lead": {
+        "rows": 8,
+        "identical": true,
+        "changed_columns": [],
+        "ignored_legacy_fields": [
+          "p_empirical"
+        ]
+      }
+    }
+  },
+  "full_historical_profile_rerun": false,
+  "native_dll_sha256": "561f1a2c1cf1d355108b7f758ad066c4c4fbcb7b4d4263ecd61f55f248e05921",
+  "runner_sha256_at_smoke_test": "d5b48139d585b5ba583b7459ffdc2cb23bb0e3de0924674831238bf98b0527f9"
+}

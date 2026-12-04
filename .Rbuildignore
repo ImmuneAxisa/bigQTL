@@ -2,7 +2,9 @@
 ^\.Rproj\.user$
 ^LICENSE\.md$
 ^vignettes/articles$
+^benchmarks$
 ^\.github$
+^docs/plans$
 ^\.devcontainer$
 ^dev$
 ^README\.Rmd$

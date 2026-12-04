@@ -1,0 +1,66 @@
+{
+  "source_commit": "75344eb585791ffd7192ca4baf9ba116f0fdb83e",
+  "kind": "single fresh-process diagnostic per method; sequential; no warmup; not a new speed benchmark",
+  "sampling_interval_seconds": 0.01,
+  "native": {
+    "wall_s": 30.394,
+    "sampled_s": 28.68,
+    "kernel_wall_s": 22.95197,
+    "fit_other_wall_s": 0.103,
+    "conversion_wall_s": 0.5948956,
+    "nominal_branch_wall_s": 23.65043,
+    "fallback_count": 0,
+    "calls": 6,
+    "stock_kernel_calls": 859,
+    "rbind_sampled_inclusive_s": 3.14,
+    "parquet_sampled_inclusive_s": 1.25,
+    "bh_sampled_inclusive_s": 0.49
+  },
+  "legacy": {
+    "wall_s": 33.193,
+    "sampled_s": 31.6,
+    "stock_kernel_sampled_s": 21.79,
+    "window_search_sampled_inclusive_s": 3.16,
+    "parquet_sampled_inclusive_s": 3.14,
+    "big_univLinReg_wrapper_sampled_inclusive_s": 22.9
+  },
+  "setup_warm_medians_s": {
+    "R_metadata": 0.02,
+    "design_QR": 0.003,
+    "cis_windows": 0.015,
+    "six_empty_native_calls": 0.003
+  },
+  "overlap": {
+    "unique_variants": 337133,
+    "pairs": 2927819,
+    "mean_uses": 8.684462808446519,
+    "max_uses": 26,
+    "samples": 445,
+    "design_rank": 27,
+    "pairwise_genotype_covariate_products": 35177745285,
+    "unique_genotype_covariate_products": 4050652995
+  },
+  "binding_microbenchmark_s": {
+    "base_rbind": [
+      2.204,
+      2.337,
+      2.285
+    ],
+    "no_row_names": [
+      0.714,
+      0.66,
+      0.661
+    ],
+    "column_concat": [
+      0.055,
+      0.059,
+      0.062
+    ]
+  },
+  "notes": [
+    "Rprof sampled CPU-stack time and C++ elapsed timers are distinct measures; do not sum them.",
+    "Binding benchmark reuses the saved six native output batches, split by phenotype; excludes input reads and validates identical columns and values.",
+    "Empty native calls retain the complete variant map, aligned sample indices and basis; omit task fits and per-task metadata.",
+    "Instrumentation was installed in a separate library; production scan is unchanged."
+  ]
+}
