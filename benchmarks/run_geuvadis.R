@@ -9,6 +9,8 @@ main <- function() {
   profile_output <- Sys.getenv("BIGQTL_BENCH_PROFILE_OUTPUT")
   output <- if (nzchar(profile_method) && nzchar(profile_output)) {
     profile_output
+  } else if (nzchar(Sys.getenv("BIGQTL_BENCH_OUTPUT"))) {
+    Sys.getenv("BIGQTL_BENCH_OUTPUT")
   } else tempfile("run-", tmpdir = inputs)
   if (file.exists(output)) stop("Benchmark output already exists: ", output)
   dir.create(output)
@@ -93,7 +95,8 @@ main <- function() {
   legacy <- function(save_to) {
     bigQTL::marginalQTL(bigpheno, bigsnp, coords, design,
                        cis_window = window, do_rint = FALSE, min_snps = 1L,
-                       ncores_phenos = threads, output_dir = save_to)
+                       ncores_phenos = threads, output_dir = save_to,
+                       engine = "legacy")
   }
   legacy_scan <- function() {
     do.call(rbind, lapply(seq_len(nrow(coords)), function(i) {

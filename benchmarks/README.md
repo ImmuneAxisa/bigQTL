@@ -1,12 +1,38 @@
 # GEUVADIS cis benchmark
 
+For end-to-end software installation, pinned downloads, input formatting,
+matched model settings, output interpretation and historical source builds,
+start with [the validation vignette](../vignettes/qtl-validation.Rmd).
+On Linux x86-64 with R >=4.2, Python >=3.12 and the listed OS prerequisites:
+
+```sh
+python3 benchmarks/reproduce_validation.py --work-dir "$HOME/bigqtl-validation" --profile smoke
+```
+
+The runner installs R/Python packages locally, verifies pinned FastQTL,
+bgzip/tabix and PLINK 2 executables, downloads/checks/formats GEUVADIS, then
+runs the comparisons. `smoke` uses 32 permutations and one timed repeat;
+`standard` uses 1,000 permutations and the recorded repeat counts; `full`
+also runs all 301 features and multi-signal conditioning; `historical` builds
+the archived implementations used in the vignette's timing tables in isolated
+libraries. `--prepare-only` stops after formatting. `--skip-install` uses the
+current Python/R environment and installed bigQTL; `--data-dir` can reuse an
+existing cache. Each invocation writes a new timestamped results directory
+with `workflow.json`, numbered logs, software identities and full reports.
+It does not replace the vignette's recorded CSV snapshots. R dependencies
+are resolved from CRAN and recorded, rather than locked to old versions.
+[Workflow smoke-test record](reproduction-smoke.json) covers a fresh Python
+environment, fresh bigQTL install, fresh data downloads, all 61,550 pairs,
+32 permutations, and additional conditional/archived-output checks. These
+checks do not replace the recorded 1,000-permutation timing benchmarks.
+
 The harness compares bigQTL backends using the public GEUVADIS inputs from the [tensorQTL example](https://github.com/broadinstitute/tensorqtl/tree/0c4db65a0cdc47f3b824ae530b89d270ef5e0096/example). The default slice contains 445 samples, the first eight chr18 phenotypes in BED order, 26 covariates, and all polymorphic variants within any of their inclusive ±1 Mb windows. Preparation aligns all sample columns to the PSAM order and uses the same float32 ALT dosages for the FBM and optional reference VCF. Input assets are checked against pinned SHA-256 hashes.
 
-Install the checkout as an R package along with the benchmark's `jsonlite` and `digest` dependencies. Prepare the inputs with Python 3.11 or newer, `numpy`, and `pgenlib`. For the CLI comparison, put `bgzip` and `tabix` on PATH and use the Linux binary from the pinned [FastQTL fork](https://github.com/francois-a/fastqtl/tree/3af620bac046b6e4ec06e26c95c7135e6d415c80). That snapshot ships `bin/fastQTL.static` with SHA-256 `d09fa0746561d6371c95ca44f12f34e014f849f38a9c636e8edcf8920e635ae7`. The shipped binary's compiler and build flags are unverified.
+Install the checkout as an R package along with the benchmark's `jsonlite` and `digest` dependencies. Prepare the inputs with Python 3.12 or newer, `numpy==2.5.5`, and `pgenlib==0.95.2`. For the CLI comparison, put `bgzip` and `tabix` on PATH and use the Linux binary from the pinned [FastQTL fork](https://github.com/francois-a/fastqtl/tree/3af620bac046b6e4ec06e26c95c7135e6d415c80). That snapshot ships `bin/fastQTL.static` with SHA-256 `d09fa0746561d6371c95ca44f12f34e014f849f38a9c636e8edcf8920e635ae7`. The shipped binary's compiler and build flags are unverified.
 
 ```sh
 R CMD INSTALL .
-python3 -m pip install numpy pgenlib
+python3 -m pip install numpy==2.5.5 pgenlib==0.95.2
 python3 benchmarks/prepare_geuvadis.py /tmp/bigqtl-geuvadis --reference
 export FASTQTL_BIN=/path/to/fastqtl/bin/fastQTL.static
 export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
@@ -17,7 +43,7 @@ Omit `--reference` and unset `FASTQTL_BIN` to compare the bigQTL backends alone.
 
 Set `BIGQTL_BENCH_METHODS` to a comma-separated list of method names for a focused run. Include `native_nominal_memory` alongside other nominal methods to run the nominal parity gate. Include a native permutation method and `fastqtl_permutation_cli` to compare permutation leads with FastQTL. On little-endian hosts, `BIGQTL_BENCH_MAP_DOSAGES=1` maps the prepared float32 dosages read-only to avoid writing a separate genotype FBM.
 
-Each run leaves a new `run-*` directory under the prepared slice with the input and run manifest, per-repeat timings, comparison tables, and first timed run outputs. The in-memory current scan invokes its existing cis selection and association helpers. The current Parquet method invokes `marginalQTL()` with no RINT and `min_snps = 1`. Its output includes the legacy result structure. The unbatched native method dispatches one phenotype per native call. Timed runs start with a constructed FBM for each R method and include CLI input parsing for each CLI run. Format and index preparation and FBM setup are timed separately. The CLI writes TSV and logs, and the native and current R methods report Parquet output sizes including any metadata files. Per-repeat timings include process CPU seconds and Linux process I/O accounting where available. Linux read counters generally omit reads served from the page cache.
+Each run leaves a new `run-*` directory under the prepared slice (or the new directory specified by `BIGQTL_BENCH_OUTPUT`) with the input and run manifest, per-repeat timings, comparison tables, and first timed run outputs. The in-memory current scan invokes its existing cis selection and association helpers. The current Parquet method invokes `marginalQTL()` with no RINT and `min_snps = 1`. Its output includes the legacy result structure. The unbatched native method dispatches one phenotype per native call. Timed runs start with a constructed FBM for each R method and include CLI input parsing for each CLI run. Format and index preparation and FBM setup are timed separately. The CLI writes TSV and logs, and the native and current R methods report Parquet output sizes including any metadata files. Per-repeat timings include process CPU seconds and Linux process I/O accounting where available. Linux read counters generally omit reads served from the page cache.
 
 To profile a single method in a fresh Linux process, select a method name from the timing table and run it through the RSS sampler. The measurement includes process startup, FBM setup, scan, and output. RSS is summed across live processes every 10 ms, so shared pages can be counted more than once and peaks between samples can be missed.
 

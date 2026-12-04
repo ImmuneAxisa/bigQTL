@@ -196,7 +196,8 @@ Sys.setenv(OPENBLAS_NUM_THREADS = "1", OMP_NUM_THREADS = "1",
            MKL_NUM_THREADS = "1", VECLIB_MAXIMUM_THREADS = "1",
            BLIS_NUM_THREADS = "1", ARROW_NUM_THREADS = "1")
 set.seed(20261204)
-n_reps <- 3L
+n_reps <- as.integer(Sys.getenv("BIGQTL_JOINT_REPEATS", "3"))
+stopifnot(length(n_reps) == 1L, !is.na(n_reps), n_reps >= 1L)
 runs <- list()
 for (replicate in seq.int(0L, n_reps)) {
   for (engine in sample(c("legacy", "fastqtl"))) {
