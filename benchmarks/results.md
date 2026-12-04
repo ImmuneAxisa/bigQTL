@@ -4,7 +4,59 @@ The benchmark uses the public tensorQTL GEUVADIS example at commit `0c4db65a0cdc
 
 The measurements use a Linux x86-64 cloud VM on an AMD EPYC 9V74 host with a two-CPU quota, an 8 GiB cgroup memory limit, and overlay storage. R 4.5.3 uses OpenBLAS 0.3.34, and bigQTL was built with GCC 16.2.0. Each method uses one analysis worker and one BLAS thread. Timed repeats follow a warm-up and report elapsed wall time. The initial benchmark workloads ran concurrently, which can add wall-time variation on this VM. The current stock-accessor measurements below ran sequentially. VCF/BED preparation and loading the FBMs are separate from the mapping times. The independent-stream FastQTL comparison gates lead identity and cis counts, while the nominal comparisons use pair IDs, beta, standard error, and log-scale p-values.
 
-## Native Arrow C Data output and row-based flushing
+## Native joint stepwise and all-but-one conditioning
+
+The conditioning port fits the original phenotype jointly with the supplied
+covariates and all selected genotype dosages. C++ owns stepwise selection,
+stopping and all-but-one refits, including rank/DF updates. Conditional
+permutations default to off (`permute_conditioning = FALSE`); optional initial
+permutation inference remains available. Wrappers again default to five phenotype
+PCs, five genotype PCs (`bigQTL`) and RINT, and dispatch to the native engine while
+returning the legacy four fields. The low-level `fastqtl_cis` defaults still use
+supplied covariates/phenotypes. SNP BH remains removed and output remains chunked.
+
+A quick legacy screen ranked cached marginal leads, then tested those features
+with RINT and joint conditioning. The first four features all had multiple
+selected signals: ENSG00000263753.7, ENSG00000168461.12, ENSG00000242550.5 and
+ENSG00000166401.14. They yielded 22 selected signals (6, 6, 4 and 6) under
+`p < 0.001`; three reached the cap of five additional steps. These are selected
+signals under that procedure, not a claim that the capped searches are exhaustive.
+
+The subset contains 445 samples, 43,567 feature–variant pairs before conditioning,
+and 26 supplied covariates. Both engines used RINT and identical designs and
+stopping settings. PCA was not repeated inside this conditioning benchmark.
+One warm-up and three fresh-process timed repeats per engine ran in randomized
+sequential order with one analysis worker, BLAS thread and Arrow thread. Times
+include RINT, all scans and Parquet output/opening, and exclude input/FBM setup.
+Peak RSS was not sampled in this quick subset benchmark.
+
+| Joint conditioning path | Median seconds | Range seconds |
+|---|---:|---:|
+| Legacy R workflow | 5.898 | 5.846–5.915 |
+| Native C++ workflow | 5.460 | 5.389–5.479 |
+
+The native workflow took 7.4% less elapsed time (1.08× throughput). An initial
+native build collected R garbage after every small conditional file and took
+12.610 seconds median. Row-amortized collection reduced that overhead; all
+45 native files, including the lead summary, remained byte-identical across
+those builds. Legacy writes eight files on this subset and retains its BH column,
+so the comparison covers the respective complete workflows/output schemas.
+
+All 22 selections and all 240,322 stepwise plus 240,322 all-but-one keys matched.
+Independent QR checks identified 372 singular rows; native output retains their
+keys with missing statistics. Outside these rows, maximum absolute differences
+against legacy were 4.58 × 10⁻¹³ in beta, 3.86 × 10⁻¹³ in SE, 1.36 × 10⁻¹² in t,
+and 4.35 × 10⁻¹³ in p. All 44 selected output models independently agreed with
+`lm`, with maximum absolute p-value difference 2.42 × 10⁻¹⁶.
+
+The full suite passed 449 assertions with no failures or skips and
+`R CMD check` completed with Status: OK. Tests cover correlated signals, direct
+joint-model/DF equivalence, all-but-one refits, stopping/caps, both conditional
+permutation settings, wrapper defaults, ties/collinearity and disabled R-side FBM
+extraction. [Feature selection, reproduction and caveats](geuvadis-joint.md) ·
+[Final runs](geuvadis-joint-results.json) · [Initial collection baseline](geuvadis-joint-pre-gc.json)
+
+## Earlier native Arrow C Data output and row-based flushing
 
 The new output path assembles SNP columns in C++ and imports native buffers
 through Arrow's C Data Interface. It writes synchronous Parquet chunks under
