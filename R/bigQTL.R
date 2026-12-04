@@ -495,6 +495,11 @@ run_stepwise <- function(results_step0, bigsnp, y, snp_indices,
   conditioning_snps <- character()
 
   # Check step 0 lead SNP
+  if (all(is.na(results_step0$pvalue))) {
+    warning("No valid SNP p-values in the marginal results; stopping stepwise conditioning")
+    return(list(stepwise_tables = stepwise_tables,
+                conditioning_snps = conditioning_snps))
+  }
   lead <- results_step0[which.min(results_step0$pvalue), ]
 
   if (lead$pvalue >= pval_threshold) {
@@ -533,6 +538,10 @@ run_stepwise <- function(results_step0, bigsnp, y, snp_indices,
                                      setdiff(names(results_step),
                                              c("step", "conditioning_snps")))]
 
+    if (all(is.na(results_step$pvalue))) {
+      warning("No valid SNP p-values after conditioning; stopping stepwise conditioning")
+      break
+    }
     new_lead <- results_step[which.min(results_step$pvalue), ]
 
     if (new_lead$pvalue < pval_threshold) {
@@ -637,7 +646,9 @@ run_allbutone <- function(conditioning_snps, stepwise_tables, bigsnp, y,
 #' @param snp_conditioning Character vector of SNP names to condition on (default NULL)
 #' @param ncores Number of cores for parallel computation (default 1)
 #'
-#' @return Data frame with columns: snp, beta, se, t_stat, pvalue, fdr
+#' @return Data frame with columns: snp, beta, se, t_stat, pvalue, fdr.
+#'   Statistics for SNPs already included in \code{snp_conditioning} are
+#'   \code{NA}, because their effects are not identifiable.
 #' @export
 test_snps_with_indices <- function(bigsnp, y, snp_indices, snp_names,
                                    design_base, ind.row,
@@ -664,7 +675,12 @@ test_snps_with_indices <- function(bigsnp, y, snp_indices, snp_names,
     ncores      = ncores
   )
 
+  conditioned <- snp_names %in% snp_conditioning
+  fit$estim[conditioned] <- NA_real_
+  fit$std.err[conditioned] <- NA_real_
+  fit$score[conditioned] <- NA_real_
   pvals <- stats::predict(fit, log10 = FALSE)
+  pvals[conditioned] <- NA_real_
   BHfdr <- stats::p.adjust(pvals, "BH")
 
   data.frame(

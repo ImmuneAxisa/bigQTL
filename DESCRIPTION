@@ -30,6 +30,10 @@ Suggests:
     nlshrink,
     reticulate,
     knitr,
-    rmarkdown
+    rmarkdown,
+    dplyr
 Config/testthat/edition: 3
+VignetteBuilder: knitr
+Depends: 
+    R (>= 3.5)
 Config/roxygen2/version: 8.1.0

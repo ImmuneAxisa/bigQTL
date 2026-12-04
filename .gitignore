@@ -9,3 +9,5 @@ src/*.o
 src/*.so
 src/*.dll
 bigQTL_*.tar.gz
+vignettes/articles/*.html
+*.png

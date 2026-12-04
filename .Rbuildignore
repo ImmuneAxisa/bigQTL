@@ -5,3 +5,6 @@
 ^benchmarks$
 ^\.github$
 ^docs/plans$
+^\.devcontainer$
+^dev$
+^README\.Rmd$
