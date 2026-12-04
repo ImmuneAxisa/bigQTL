@@ -1,0 +1,105 @@
+{
+  "kind": "current-build nominal validation; no timing claim",
+  "source_head": "6f9825bd9504f195e3887055dd1fde73ef1f40c6",
+  "cli": {
+    "path": "/tmp/fastqtl-pinned/bin/fastQTL.static",
+    "sha256": "d09fa0746561d6371c95ca44f12f34e014f849f38a9c636e8edcf8920e635ae7"
+  },
+  "native_library": "/tmp/bigqtl-validation-lib/bigQTL/libs/bigQTL.so",
+  "native_dll_sha256": "269a0f551e906be35bae2dc959f31092e2090485360618634f8120f6ff93cd8d",
+  "R": "R version 4.5.3 (2026-03-11)",
+  "samples": 445,
+  "covariates": 26,
+  "inputs": {
+    "tensorqtl_commit": "0c4db65a0cdc47f3b824ae530b89d270ef5e0096",
+    "asset_hashes": {
+      "GEUVADIS.445_samples.GRCh38.20170504.maf01.filtered.nodup.chr18.pgen": "71b72570eb7326ae97084a7b2576cf759e269800001636c5dc51318943465173",
+      "GEUVADIS.445_samples.GRCh38.20170504.maf01.filtered.nodup.chr18.pvar": "98ce39cf8cb71f7d2080d1577315780aaf0d2d4748c9e6a8ccfd9cb642d89ba8",
+      "GEUVADIS.445_samples.GRCh38.20170504.maf01.filtered.nodup.chr18.psam": "e8e757f42399bd7ee7065f365a4b3e7c5134170b71219ad5280331efb3bc14a4",
+      "GEUVADIS.445_samples.expression.bed.gz": "2e05f173907e4ba1e9fa4d5c5ad5389d2852f5aaf0eda72dc5c9d6865a80f562",
+      "GEUVADIS.445_samples.covariates.txt": "9272de9fff68985b34f78fbdb5c4e393ae776949f70d2463b04d8c4bd94a27cf"
+    },
+    "samples": 445,
+    "phenotypes": 8,
+    "variants": 9047,
+    "cis_window": 1000000,
+    "covariates": 26,
+    "mean_imputed_dosages": 0,
+    "asset_fetch_verify_seconds": 1.96318108199921,
+    "pgen_prepare_seconds": 2.344598658064569,
+    "reference_format_index_seconds": 1.181298925936062,
+    "reference": true
+  },
+  "comparison": {
+    "pairs": 61550,
+    "max_abs_log10_p": 2.183077500883535e-06,
+    "max_abs_beta": 5.242867324173339e-07,
+    "max_abs_se": 5.013652832619453e-07
+  },
+  "per_feature": {
+    "ENSG00000079134.11": {
+      "pairs": 6921,
+      "max_abs_log10_p": 2.161791729293761e-06,
+      "max_abs_beta": 5.077879352000103e-07,
+      "max_abs_se": 4.955962495251098e-07,
+      "native_lead": "chr18_243547_T_A_b38",
+      "lead_matches": true
+    },
+    "ENSG00000101557.14": {
+      "pairs": 6355,
+      "max_abs_log10_p": 2.097471085482638e-06,
+      "max_abs_beta": 5.056679842907474e-07,
+      "max_abs_se": 4.989651695846975e-07,
+      "native_lead": "chr18_210698_T_C_b38",
+      "lead_matches": true
+    },
+    "ENSG00000158270.11": {
+      "pairs": 8134,
+      "max_abs_log10_p": 2.076370878678624e-06,
+      "max_abs_beta": 5.146031900465919e-07,
+      "max_abs_se": 5.000703235114035e-07,
+      "native_lead": "chr18_519222_C_T_b38",
+      "lead_matches": true
+    },
+    "ENSG00000176890.15": {
+      "pairs": 9044,
+      "max_abs_log10_p": 2.09949284546429e-06,
+      "max_abs_beta": 5.07822810691394e-07,
+      "max_abs_se": 4.996328463457989e-07,
+      "native_lead": "chr18_658423_A_G_b38",
+      "lead_matches": true
+    },
+    "ENSG00000176912.3": {
+      "pairs": 9047,
+      "max_abs_log10_p": 2.108612464968296e-06,
+      "max_abs_beta": 5.182951623161625e-07,
+      "max_abs_se": 5.007652381094907e-07,
+      "native_lead": "chr18_728322_C_CA_b38",
+      "lead_matches": true
+    },
+    "ENSG00000263006.6": {
+      "pairs": 6120,
+      "max_abs_log10_p": 2.077023427027314e-06,
+      "max_abs_beta": 5.171639334000666e-07,
+      "max_abs_se": 5.010392261917129e-07,
+      "native_lead": "chr18_112535_G_A_b38",
+      "lead_matches": true
+    },
+    "ENSG00000263884.1": {
+      "pairs": 6921,
+      "max_abs_log10_p": 2.183077500883535e-06,
+      "max_abs_beta": 5.242867324173339e-07,
+      "max_abs_se": 5.007455702588093e-07,
+      "native_lead": "chr18_584440_G_C_b38",
+      "lead_matches": true
+    },
+    "ENSG00000266456.1": {
+      "pairs": 9008,
+      "max_abs_log10_p": 2.123583870083934e-06,
+      "max_abs_beta": 5.139816196542135e-07,
+      "max_abs_se": 5.013652832619453e-07,
+      "native_lead": "chr18_962049_C_T_b38",
+      "lead_matches": true
+    }
+  }
+}

@@ -4,6 +4,38 @@ The benchmark uses the public tensorQTL GEUVADIS example at commit `0c4db65a0cdc
 
 The measurements use a Linux x86-64 cloud VM on an AMD EPYC 9V74 host with a two-CPU quota, an 8 GiB cgroup memory limit, and overlay storage. R 4.5.3 uses OpenBLAS 0.3.34, and bigQTL was built with GCC 16.2.0. Each method uses one analysis worker and one BLAS thread. Timed repeats follow a warm-up and report elapsed wall time. The initial benchmark workloads ran concurrently, which can add wall-time variation on this VM. The current stock-accessor measurements below ran sequentially. VCF/BED preparation and loading the FBMs are separate from the mapping times. The independent-stream FastQTL comparison gates lead identity and cis counts, while the nominal comparisons use pair IDs, beta, standard error, and log-scale p-values.
 
+## FastQTL and PLINK validation vignette
+
+The installed `qtl-validation` vignette bundles compact evidence and plots so it
+builds offline. A current-build FastQTL nominal recheck matched all 61,550 pairs
+and eight lead variants. Maximum absolute differences were 2.1831e-6 in log10 p,
+5.2429e-7 in beta and 5.0137e-7 in SE, consistent with numerical/printed CLI
+precision. Earlier independent-stream FastQTL beta/empirical comparisons remain
+labelled separately. [Current FastQTL check](fastqtl-current-nominal.json)
+
+PLINK 2 v2.0.0-b.1.5LM (30 Nov 2026) was installed and compared using the same
+445 samples, 26 covariates, ALT coding and per-feature cis lists. All 4,025,915
+input dosage entries matched exactly; this panel's values are integral, so the
+comparison does not cover fractional dosages. All 61,550 nominal pairs and eight
+leads matched, with maximum absolute log10 p difference 2.1595e-6. At 1,000
+independent permutations, EMP1 correlation was 0.998207. EMP2 correlation was
+0.999920 overall and 0.999740 among the 1,872 pairs below one in either tool.
+Mean absolute differences were 0.013544 for EMP1 and 0.005559 for unsaturated
+EMP2. PLINK has no matching FastQTL beta approximation in its max(T) report.
+
+| Eight-feature mode | bigQTL median s | PLINK 2 median s |
+|---|---:|---:|
+| Nominal | 0.527 | 0.339 |
+| 1,000 permutations | 25.288 | 57.984 |
+
+Each mode ran one warm-up and three timed repeats in randomized sequential order
+with one analysis/BLAS/Arrow thread. Native starts from prepared FBMs and returns
+in memory; PLINK includes eight process launches, PGEN/input parsing and TSV
+writing, with each process testing exactly one locus. Setup/conversion is
+separate. These are workflow timings, not isolated kernel speed measurements.
+[PLINK design, ranges and reproduction](plink-geuvadis.md) ·
+[Run record](plink-results.json) · [Paired rows](plink-nominal-pairs.csv.gz)
+
 ## Native joint stepwise and all-but-one conditioning
 
 The conditioning port fits the original phenotype jointly with the supplied

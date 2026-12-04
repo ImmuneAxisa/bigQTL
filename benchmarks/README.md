@@ -57,3 +57,21 @@ and seed for both native implementations.
 [Nominal run record](arrow-output-nominal.json) · [Permutation run record](arrow-output-permutation.json)
 
 [Recorded benchmark results](results.md)
+
+## FastQTL and PLINK validation vignette
+
+`vignettes/qtl-validation.Rmd` renders packaged summary/plot data offline.
+The full comparison records and pair CSVs remain here, outside the installed
+package. See [PLINK design and commands](plink-geuvadis.md), including the exact
+PLINK 2 release with `--glm mperm` support. A current nominal FastQTL comparison
+can be refreshed independently of the long timing runs:
+
+```sh
+Rscript benchmarks/compare_fastqtl_current.R \
+  /path/to/genes-8-window-1000000 /path/to/fastQTL.static /path/to/new/output
+```
+
+This validates statistical agreement and makes no new timing claim. Historical
+FastQTL timing records retain their original source builds and output scopes.
+Build/install the source tarball to make `vignette("qtl-validation", package =
+"bigQTL")` available.

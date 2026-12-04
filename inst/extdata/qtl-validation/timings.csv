@@ -1,0 +1,14 @@
+Experiment,Method,Output,Median (s),Min (s),Max (s)
+Historical eight-phenotype nominal,bigQTL native (dac84cd),Parquet,1.23,1.14,1.30
+Historical eight-phenotype nominal,FastQTL v2.184_gtex,TSV,1.16,1.00,1.27
+Historical eight-phenotype permutation,bigQTL native (dac84cd),Memory,25.91,25.45,26.68
+Historical eight-phenotype permutation,FastQTL v2.184_gtex,TSV,30.64,27.09,31.69
+301-phenotype nominal,Legacy bigQTL,Parquet,33.334,32.406,33.457
+301-phenotype nominal,Previous native output,Parquet,29.534,29.431,30.088
+301-phenotype nominal,Native Arrow output,Parquet,26.369,26.170,26.398
+Four-feature joint conditioning,Legacy bigQTL,Parquet,5.898,5.846,5.915
+Four-feature joint conditioning,Native bigQTL (1063be3),Parquet,5.460,5.389,5.479
+Current eight-phenotype nominal,bigQTL,Memory,0.527,0.493,0.538
+Current eight-phenotype permutation,bigQTL,Memory,25.288,25.158,25.521
+Current eight-phenotype nominal,PLINK2,TSV,0.339,0.327,0.352
+Current eight-phenotype permutation,PLINK2,TSV,57.984,57.95,58.866

@@ -320,3 +320,9 @@ Contact
 
 Notes
 - bigQTL is designed for large-scale, production-style QTL analyses where disk-backed storage and memory efficiency are critical. If you are exploring small proofs-of-concept, in-memory approaches may be simpler — but for realistic genotype / phenotype sizes, use FBMs and the provided workflows.
+
+The installed [validation vignette](vignettes/qtl-validation.Rmd) compares nominal
+and permutation p-values with FastQTL and PLINK 2 and reports workload-specific
+timings. It builds from bundled evidence without downloading data or running
+external tools. After installing a built package, open it with
+`vignette("qtl-validation", package = "bigQTL")`.
