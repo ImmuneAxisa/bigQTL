@@ -83,12 +83,15 @@ read_lead <- function(path) {
 }
 new_lead <- read_lead(args[1L])
 old_lead <- read_lead(args[2L])
-changed_lead_columns <- union(names(new_lead), names(old_lead))
+# Archived native builds also emitted the redundant FastQTL empirical alias.
+ignored_legacy_fields <- intersect("p_empirical", names(old_lead))
+changed_lead_columns <- setdiff(union(names(new_lead), names(old_lead)), ignored_legacy_fields)
 changed_lead_columns <- changed_lead_columns[!vapply(changed_lead_columns, function(column) {
   identical(new_lead[[column]], old_lead[[column]])
 }, logical(1L))]
 lead <- list(rows = nrow(new_lead), identical = !length(changed_lead_columns),
-             changed_columns = as.list(changed_lead_columns))
+             changed_columns = as.list(changed_lead_columns),
+             ignored_legacy_fields = as.list(ignored_legacy_fields))
 report <- list(new = list(pairs = nrow(new$values), files = new$files, columns = new$columns,
                          chromosomes = as.list(new$chromosomes)),
                new_shard_rows = unname(new$shard_rows),

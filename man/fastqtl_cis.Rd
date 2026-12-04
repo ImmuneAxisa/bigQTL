@@ -117,8 +117,12 @@ also includes \code{cor}, the residual Pearson correlation, \code{p_perm}, the
 pointwise empirical permutation p-value (EMP1), \code{p_emp2}, the empirical
 permutation p-value using the maximum absolute correlation across the cis
 variants (EMP2), and \code{p_beta}, the fitted FastQTL locus-wide beta CDF
-evaluated at the variant's effective-df p-value. \code{lead$p_empirical} and
+evaluated at the variant's effective-df p-value. \code{lead$p_emp2} and
 \code{lead$p_beta} summarize the locus-wide discovery test.
+\code{p_emp2} uses an inclusive FastQTL-style correlation comparison with an
+eight-machine-epsilon relative roundoff guard, without PLINK's squared-t
+tolerance. It replaces the redundant lead \code{p_empirical} field. EMP1 retains
+PLINK-style half-weight ties. Beta fitting is unchanged.
 With \code{output_dir}, per-variant batches are written to Parquet and returned
 as an Arrow dataset when there are rows. The lead summary is also written
 to \code{lead.parquet}. Effects are per unit of the

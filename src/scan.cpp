@@ -438,6 +438,20 @@ struct Scan {
 
 };
 
+// FastQTL-style inclusive absolute-correlation comparison. The relative
+// machine-precision guard protects algebraically equal floating-point values;
+// unlike the pointwise EMP1 rule, this has no PLINK squared-t tolerance.
+double locus_empirical_cutoff(double correlation) {
+    const double absolute = std::abs(correlation);
+    return absolute - 8 * std::numeric_limits<double>::epsilon() * absolute;
+}
+
+int locus_exceedances(const Values& sorted_maxima, double correlation) {
+    const auto first = std::lower_bound(sorted_maxima.begin(), sorted_maxima.end(),
+                                        locus_empirical_cutoff(correlation));
+    return static_cast<int>(sorted_maxima.end() - first);
+}
+
 bigqtl_arrow::Rows::Statistics variant_statistics(
     const Result& result, Index j, double df, const PermutationBetaFit& fit
 ) {
@@ -451,13 +465,11 @@ bigqtl_arrow::Rows::Statistics variant_statistics(
     if (!std::isfinite(candidate.cor) || result.maxima.empty()) return stats;
 
     const double denominator = static_cast<double>(result.maxima.size()) + 1;
-    const auto cutoffs = empirical_cutoffs(candidate, df);
-    const auto first_exceedance = std::lower_bound(
-        result.maxima.begin(), result.maxima.end(), cutoffs.lower);
+    const int exceedances = j == static_cast<Index>(result.lead) ? result.exceedances :
+        locus_exceedances(result.maxima, candidate.cor);
     stats[4] = candidate.cor;
     stats[5] = (1 + 0.5 * result.pointwise_counts[j]) / denominator;
-    stats[7] = (1 + static_cast<double>(result.maxima.end() - first_exceedance)) /
-        denominator;
+    stats[7] = (1 + static_cast<double>(exceedances)) / denominator;
     if (std::isfinite(fit.p_beta)) {
         if (j == static_cast<Index>(result.lead)) {
             stats[6] = fit.p_beta;
@@ -483,12 +495,10 @@ Rcpp::List export_gene(Result& result, Index index, double df, Index n_perm,
     auto& fit = result.permutation_fit;
     if (!result.permutations_prepared && result.lead >= 0 && !result.maxima.empty()) {
         const double lead = std::abs(result.candidates[result.lead].cor);
-        const double cutoff = lead - 8 * std::numeric_limits<double>::epsilon() * lead;
-        result.exceedances = std::count_if(result.maxima.begin(), result.maxima.end(),
-                                          [cutoff](double maximum) { return maximum >= cutoff; });
         fit = fit_permutation_beta(lead, result.maxima, df,
                                    conditioning.empty() ? result.n_cis : result.n_tested);
         std::sort(result.maxima.begin(), result.maxima.end());
+        result.exceedances = locus_exceedances(result.maxima, lead);
         result.permutations_prepared = true;
     }
 

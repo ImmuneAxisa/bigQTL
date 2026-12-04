@@ -117,14 +117,14 @@ test_that("conditional permutation fields reflect actual permutations by stage",
   initial <- nominal$lead$analysis == "stepwise" & nominal$lead$round == 0L
   expect_true(all(nominal$lead$n_perm[initial] == 64L))
   expect_true(all(nominal$lead$n_perm[!initial] == 0L))
-  expect_true(all(is.na(nominal$lead$p_empirical[!initial])))
+  expect_true(all(is.na(nominal$lead$p_emp2[!initial])))
   expect_true(all(is.na(nominal$nominal$p_perm[nominal$nominal$step > 0L])))
   expect_true(all(is.na(nominal$allbutone$p_perm)))
 
   perm <- run(permute_conditioning = TRUE)
   expect_equal(perm$lead$snp, nominal$lead$snp)
   expect_true(all(perm$lead$n_perm == 64L))
-  expect_true(all(is.finite(perm$lead$p_empirical)))
+  expect_true(all(is.finite(perm$lead$p_emp2)))
   bounded <- run(permute_conditioning = TRUE, threads = 2L, output_rows = 2L,
                  batch_size = 1L)
   expect_identical(bounded$nominal, perm$nominal)

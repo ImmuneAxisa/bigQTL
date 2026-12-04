@@ -306,8 +306,8 @@ main <- function() {
     cli_perm <- read.delim(check$fastqtl_permutation_cli, header = FALSE,
                           col.names = c("pheno", "n_cis", "shape1", "shape2", "effective_df", "p_effective",
                                         "snp", "distance", "ma_samples", "ma_count", "maf", "ref_factor",
-                                        "pvalue", "beta", "se", "p_empirical", "p_beta"))
-    cols <- c("pheno", "snp", "n_cis", "pvalue", "p_empirical", "p_beta", "effective_df",
+                                        "pvalue", "beta", "se", "p_emp2", "p_beta"))
+    cols <- c("pheno", "snp", "n_cis", "pvalue", "p_emp2", "p_beta", "effective_df",
               "shape1", "shape2")
     paired <- merge(native_leads[, cols], cli_perm[, cols], by = "pheno",
                     all = TRUE, suffixes = c("_native", "_cli"))
@@ -315,7 +315,7 @@ main <- function() {
     paired$cis_count_match <- paired$n_cis_native == paired$n_cis_cli
     paired$abs_log10_p <- abs(log10(paired$pvalue_native) - log10(paired$pvalue_cli))
     paired$abs_log10_p_beta <- abs(log10(paired$p_beta_native) - log10(paired$p_beta_cli))
-    paired$abs_p_empirical <- abs(paired$p_empirical_native - paired$p_empirical_cli)
+    paired$abs_p_emp2 <- abs(paired$p_emp2_native - paired$p_emp2_cli)
     write_csv(paired, "permutation_comparison.csv")
   }
   print(summary, row.names = FALSE)

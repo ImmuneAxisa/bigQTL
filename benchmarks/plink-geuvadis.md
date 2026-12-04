@@ -86,3 +86,12 @@ The exact decoded-input check can be rerun after preparing the PLINK panel:
 python3 benchmarks/check_plink_dosages.py /path/to/genes-8-window-1000000 \
   /path/to/output/panel /path/to/dosage-check.json
 ```
+
+## Current naming and comparison rule
+
+These recorded comparisons predate the empirical-field cleanup. Current
+`p_emp2` uses the FastQTL-style inclusive absolute-correlation comparison
+(with the existing eight-machine-epsilon relative roundoff guard), omitting
+PLINK's larger squared-t tolerance. It is also the lead's empirical locus
+p-value; `p_empirical` is removed. EMP1 and beta fitting are unchanged.
+Numerical-boundary counts can differ from this archived build.

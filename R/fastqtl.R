@@ -55,8 +55,12 @@
 #'   pointwise empirical permutation p-value (EMP1), `p_emp2`, the empirical
 #'   permutation p-value using the maximum absolute correlation across the cis
 #'   variants (EMP2), and `p_beta`, the fitted FastQTL locus-wide beta CDF
-#'   evaluated at the variant's effective-df p-value. `lead$p_empirical` and
+#'   evaluated at the variant's effective-df p-value. `lead$p_emp2` and
 #'   `lead$p_beta` summarize the locus-wide discovery test.
+#'   `p_emp2` uses an inclusive FastQTL-style correlation comparison with an
+#'   eight-machine-epsilon relative roundoff guard, without PLINK's squared-t
+#'   tolerance. It replaces the redundant lead `p_empirical` field. EMP1 retains
+#'   PLINK-style half-weight ties. Beta fitting is unchanged.
 #'   With `output_dir`, per-variant batches are written to Parquet and returned
 #'   as an Arrow dataset when there are rows. The lead summary is also written
 #'   to `lead.parquet`. Effects are per unit of the
@@ -382,7 +386,9 @@ fastqtl_design <- function(design) {
   constant <- vapply(design, function(x) {
     (is.factor(x) || is.character(x)) && length(unique(x)) <= 1L
   }, logical(1L))
-  matrix <- stats::model.matrix(~ ., data = design[, !constant, drop = FALSE])
+  predictors <- design[, !constant, drop = FALSE]
+  matrix <- if (ncol(predictors)) stats::model.matrix(~ ., data = predictors) else
+    matrix(1, nrow = nrow(design), ncol = 1L)
   if (nrow(matrix) != nrow(design) || any(!is.finite(matrix))) {
     stop("design must yield a complete finite numeric model matrix")
   }
@@ -495,7 +501,6 @@ fastqtl_lead <- function(pheno, chromosome, round, seed, fit = NULL,
     pvalue = at_lead(fit$p, NA_real_),
     n_cis = rep_len(as.integer(n_cis), length(pheno)),
     n_tested = value("n_tested", 0L), exceedances = exceedances,
-    p_empirical = if (n_perm > 0L) (exceedances + 1) / (n_perm + 1) else rep(NA_real_, length(pheno)),
     effective_df = value("effective_df"), shape1 = value("shape1"), shape2 = value("shape2"),
     p_effective = value("p_effective"), p_beta = value("p_beta"),
     qvalue = rep(NA_real_, length(pheno)), seed = unname(seed),

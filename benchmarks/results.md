@@ -4,6 +4,20 @@ The benchmark uses the public tensorQTL GEUVADIS example at commit `0c4db65a0cdc
 
 The measurements use a Linux x86-64 cloud VM on an AMD EPYC 9V74 host with a two-CPU quota, an 8 GiB cgroup memory limit, and overlay storage. R 4.5.3 uses OpenBLAS 0.3.34, and bigQTL was built with GCC 16.2.0. Each method uses one analysis worker and one BLAS thread. Timed repeats follow a warm-up and report elapsed wall time. The initial benchmark workloads ran concurrently, which can add wall-time variation on this VM. The current stock-accessor measurements below ran sequentially. VCF/BED preparation and loading the FBMs are separate from the mapping times. The independent-stream FastQTL comparison gates lead identity and cis counts, while the nominal comparisons use pair IDs, beta, standard error, and log-scale p-values.
 
+## Canonical empirical locus p-value
+
+Current output uses one FastQTL-style inclusive absolute-correlation calculation
+for `p_emp2`, evaluated at each SNP and shared with its lead summary. The redundant
+lead `p_empirical` field has been removed. The existing relative roundoff guard
+of eight double-precision machine epsilons is retained; PLINK's larger squared-t
+tolerance is no longer used for this field. EMP1's PLINK-style half ties and the
+beta fitting inputs are unchanged. Archived comparisons below retain their
+original schemas/rules and source-build records; numerical-boundary counts can
+differ from those earlier records. The validation vignette documents the naming
+and tie-rule distinction. Fixed-seed beta p-values, shapes and effective DF
+were bit-identical before/after this cleanup. All 500 assertions passed without
+failures or skips, and `R CMD check` including vignette rebuilding was Status: OK.
+
 ## FastQTL and PLINK validation vignette
 
 The installed `qtl-validation` vignette bundles compact evidence and plots so it

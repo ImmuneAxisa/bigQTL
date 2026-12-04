@@ -148,7 +148,11 @@ test_that("fixed permutations report SNP-wise and locus-wide probabilities", {
     differences <- null - observed^2
     own_exceedances <- rowSums(differences > tolerance) +
       rowSums(differences > -tolerance & differences <= tolerance) / 2
-    locus_exceedances <- rowSums(outer(observed^2 - tolerance, maxima, `<=`))
+    df <- length(y) - 3L
+    observed_cor <- sqrt(observed^2 / (observed^2 + df))
+    null_max_cor <- sqrt(maxima / (maxima + df))
+    locus_exceedances <- rowSums(outer(
+      observed_cor * (1 - 8 * .Machine$double.eps), null_max_cor, `<=`))
     expect_equal(out$p_perm, (1 + own_exceedances) / (1 + ncol(null)))
     expect_equal(out$p_emp2, (1 + locus_exceedances) / (1 + ncol(null)))
     expect_true(all(out$p_emp2 >= out$p_perm))
@@ -157,7 +161,9 @@ test_that("fixed permutations report SNP-wise and locus-wide probabilities", {
 
     lead <- result$lead[result$lead$pheno == pheno, ]
     lead_index <- match(lead$snp, out$snp)
-    expect_equal(lead$p_empirical, out$p_emp2[lead_index])
+    expect_identical(lead$p_emp2, out$p_emp2[lead_index])
+    expect_false("p_empirical" %in% names(lead))
+    expect_equal(lead$p_emp2, (lead$exceedances + 1) / (1 + ncol(null)))
     expect_equal(lead$p_beta, out$p_beta[lead_index])
     expect_true(all(is.finite(out$p_beta) & out$p_beta >= 0 & out$p_beta <= 1))
     expect_true(all(diff(out$p_beta[order(out$pvalue)]) >= 0))
@@ -168,6 +174,29 @@ test_that("fixed permutations report SNP-wise and locus-wide probabilities", {
                       1, lead$effective_df, lower.tail = FALSE)
     expect_equal(out$p_beta, pbeta(p_effective, lead$shape1, lead$shape2))
   }
+})
+
+test_that("locus empirical p uses FastQTL correlation comparisons, not PLINK t-squared fuzz", {
+  ids <- paste0("s", 1:6)
+  dosage <- c(0, 0, 1, 1, 2, 2)
+  y <- c(1, -1, 2, 0, 1, -1) + 1e-6 * (dosage - mean(dosage))
+  # Both fixed permutations have zero correlation in exact arithmetic.
+  # The observed squared t is positive but smaller than PLINK's 2^-30 fuzz.
+  shuffle <- c(1L, 5L, 2L, 6L, 3L, 4L)
+  perms <- cbind(shuffle, shuffle)
+  geno <- bigstatsr::as_FBM(matrix(dosage, ncol = 1L))
+  pheno <- bigPheno(matrix(y, ncol = 1L, dimnames = list(ids, "trait")))
+  bigsnp <- list(genotypes = geno, fam = data.frame(sample.ID = ids),
+                 map = data.frame(marker.ID = "rs1", chromosome = "1", physical.pos = 10L))
+  coords <- data.frame(pheno_name = "trait", chromosome = "1", start = 10L, end = 10L)
+  out <- fastqtl_cis(pheno, bigsnp, coords, cis_window = 0, mode = "permutation",
+                     fixed_permutations = perms)
+  observed <- summary(lm(y ~ dosage))$coefficients[2L, "t value"]
+  expect_true(observed^2 > 0 && observed^2 < 2^-30)
+  expect_equal(out$nominal$p_emp2, 1 / 3)
+  expect_identical(out$lead$p_emp2, out$nominal$p_emp2)
+  expect_equal(out$lead$exceedances, 0L)
+  expect_false("p_empirical" %in% names(out$lead))
 })
 
 test_that("nearly perfect fits retain finite standard errors and permutation counts", {
@@ -197,7 +226,7 @@ test_that("nearly perfect fits retain finite standard errors and permutation cou
   expect_equal(result$nominal$se / unname(reference[2L]), 1, tolerance = 1e-6)
   expect_equal(result$nominal$pvalue / unname(p), 1, tolerance = 1e-5)
   expected <- 2 / (ncol(permutations) + 1L)
-  expect_equal(result$lead$p_empirical, expected)
+  expect_equal(result$lead$p_emp2, expected)
   expect_equal(result$nominal$p_perm, 1.5 / (ncol(permutations) + 1L))
   expect_equal(result$nominal$p_emp2, expected)
 })
@@ -461,7 +490,7 @@ test_that("the pinned FastQTL CLI matches the FBM calculation on the same dosage
     )$lead
     expect_equal(lead$snp, ref$snp[j])
     expect_equal(lead$n_cis, ref$n_cis[j])
-    expect_lt(abs(lead$p_empirical - ref$p_empirical[j]), 1e-6)
+    expect_lt(abs(lead$p_emp2 - ref$p_empirical[j]), 1e-6)
     expect_lt(abs(log10(lead$p_beta) - log10(ref$p_beta[j])), 0.02)
   }
 })

@@ -223,13 +223,20 @@ following SNP columns, with missing values for stages run in nominal mode.
 - `p_beta` evaluates the fitted FastQTL locus-wide beta CDF at the SNP's
   effective-DF p-value.
 
-The lead table also includes the lead SNP's `p_perm` and `p_emp2`. Its
-`p_empirical` retains FastQTL's locus-wide empirical discovery p-value, and
-`p_beta` reports the beta-adjusted locus discovery test. EMP1 and EMP2 follow
-PLINK 1.9 qassoc mperm tie conventions (half-weight and full-weight ties,
-respectively), with numerical roundoff protection near perfect fits. The
-maxT correction family is the supplied cis locus for that phenotype. See the
-[pinned PLINK implementation](https://github.com/chrchang/plink-ng/blob/66bc5af039e03c6a2df93ab518a5f59049125fd9/1.9/plink_assoc.c#L9080-L9116).
+The lead table includes the lead SNP's `p_perm` and `p_emp2`. `p_emp2` is
+also the FastQTL-style empirical locus discovery p-value at the lead; there is
+no separate `p_empirical` field or duplicate lead calculation. `p_beta` reports
+the beta approximation to the same locus-wide null distribution.
+
+EMP1 retains PLINK 1.9 qassoc mperm half-weight ties. `p_emp2` uses FastQTL's
+inclusive maximum-absolute-correlation definition, with the existing relative
+roundoff guard of eight double-precision machine epsilons. It does not use
+PLINK's additional `2^-30` tolerance on squared t statistics. These comparison
+rules can differ at numerical boundaries; `p_emp2` is named for the locus-wide
+maxT quantity, without promising bit-for-bit PLINK output. The correction
+family is the supplied cis locus. The beta fitting inputs and routine are
+unchanged. See the [FastQTL comparison](https://github.com/francois-a/fastqtl/blob/3af620bac046b6e4ec06e26c95c7135e6d415c80/src/analysisPermutation.cpp#L82)
+and [PLINK EMP1 implementation](https://github.com/chrchang/plink-ng/blob/66bc5af039e03c6a2df93ab518a5f59049125fd9/1.9/plink_assoc.c#L9080-L9116).
 
 With `output_dir`, SNP rows stream to
 `fastqtl/nominal/chromosome=<chromosome>/round=<round>/part-*.parquet` for

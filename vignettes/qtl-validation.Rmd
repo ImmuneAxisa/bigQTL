@@ -138,6 +138,16 @@ permutation. The analogous bigQTL per-variant fields are `p_perm` and
 locus-wide p-value. PLINK 2's output supplies empirical values, while the
 FastQTL comparison above evaluates the separate locus-wide beta approximation.
 
+In the current API, `p_emp2` is also the lead's FastQTL-style empirical
+locus p-value; the redundant `p_empirical` field has been removed. The
+calculation uses an inclusive absolute-correlation comparison, with the
+existing eight-machine-epsilon relative roundoff guard. It omits PLINK's
+additional squared-t tie tolerance. EMP1 still uses PLINK-style half ties,
+so numerical boundary cases can differ. The beta fit continues to use the
+same original permutation extrema. The recorded comparisons above predate
+this naming/comparison cleanup and remain labelled evidence from those builds.
+
+
 ```{r plink-permutation-summary}
 knitr::kable(read_evidence("plink-permutations.csv"), digits = 5,
              caption = "Empirical p-value agreement across all paired rows.")
