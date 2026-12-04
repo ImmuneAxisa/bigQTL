@@ -57,8 +57,12 @@ test_that("native stepwise and all-but-one scans fit the joint model", {
   out <- run_joint_fixture(d)
   leads <- out$lead[out$lead$analysis == "stepwise", ]
   expect_equal(leads$snp, c("rs1", "rs2", "rs3"))
-  expect_equal(leads$round, 0:2)
-  expect_equal(out$nominal$round, out$nominal$step)
+  expect_equal(leads$step, 0:2)
+  for (table in out[c("nominal", "allbutone", "lead")]) {
+    expect_false("round" %in% names(table))
+    expect_equal(sum(names(table) == "step"), 1L)
+  }
+  expect_equal(unique(out$allbutone$step), 2L)
   expect_true(all(out$nominal$analysis == "stepwise"))
   expect_true(all(out$allbutone$analysis == "allbutone"))
   expect_false("fdr" %in% names(out$nominal))
@@ -114,7 +118,7 @@ test_that("conditional permutation fields reflect actual permutations by stage",
     run_joint_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L, ...)
   }
   nominal <- run()
-  initial <- nominal$lead$analysis == "stepwise" & nominal$lead$round == 0L
+  initial <- nominal$lead$analysis == "stepwise" & nominal$lead$step == 0L
   expect_true(all(nominal$lead$n_perm[initial] == 64L))
   expect_true(all(nominal$lead$n_perm[!initial] == 0L))
   expect_true(all(is.na(nominal$lead$p_emp2[!initial])))
@@ -148,6 +152,8 @@ test_that("native wrapper estimates agree with the legacy engine", {
   expect_named(native, c("stepwise", "allbutone", "stepwise_dir", "allbutone_dir"))
   for (stage in c("stepwise", "allbutone")) {
     actual <- as.data.frame(native[[stage]])
+    expect_false("round" %in% names(actual))
+    expect_equal(sum(names(actual) == "step"), 1L)
     expected <- as.data.frame(legacy[[stage]])
     group <- if (stage == "stepwise") "step" else "indep"
     key <- function(rows) paste(rows[[group]], rows$snp)

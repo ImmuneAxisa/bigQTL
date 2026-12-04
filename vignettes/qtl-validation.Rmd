@@ -375,6 +375,11 @@ claim a new controlled head-to-head speedup.
 
 ## Inspect the reproduced reports
 
+Current native SNP and lead outputs use a single `step` field and `step=`
+Hive partitions. Archived runs can contain the former `round` field;
+the historical comparison reader normalizes it to `step` when aligning
+statistics. The saved historical reports keep their original schemas.
+
 Every runner invocation prints its output directory. `workflow.json` records
 source and script identities, tool hashes, executed commands and log paths.
 Numbered logs retain installation, conversion and CLI diagnostics. The main

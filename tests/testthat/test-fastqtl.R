@@ -81,7 +81,7 @@ test_that("native nominal results agree with lm across independent FBM row maps"
   expect_false("empty" %in% result$nominal$pheno)
   expect_equal(result$lead$n_cis[result$lead$pheno == "empty"], 0)
   expect_named(result$nominal,
-               c("pheno", "chromosome", "snp", "beta", "se", "t_stat", "pvalue", "round"))
+               c("pheno", "chromosome", "snp", "beta", "se", "t_stat", "pvalue", "step"))
   expect_false(any(c("log_p", "cor") %in% names(result$lead)))
 })
 
@@ -238,13 +238,13 @@ test_that("permutation results are stable under worker and phenotype order chang
   two <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L, seed = 41L,
                              threads = 2L, output_rows = 3L)
   sort_leads <- function(out) {
-    lead <- out$lead[order(out$lead$round, out$lead$pheno), ]
+    lead <- out$lead[order(out$lead$step, out$lead$pheno), ]
     rownames(lead) <- NULL
     lead
   }
   expect_identical(sort_leads(one), sort_leads(two))
   sort_nominal <- function(out) {
-    nominal <- out$nominal[order(out$nominal$round, out$nominal$pheno, out$nominal$snp), ]
+    nominal <- out$nominal[order(out$nominal$step, out$nominal$pheno, out$nominal$snp), ]
     rownames(nominal) <- NULL
     nominal
   }
@@ -269,10 +269,10 @@ test_that("conditioning on the first discovered dosage exposes a second signal",
     conditional_rounds = 2L
   )
   expect_equal(as.character(head(result$lead$snp, 2L)), c("rs1", "rs2"))
-  expect_equal(diff(head(result$lead$round, 2L)), 1)
+  expect_equal(diff(head(result$lead$step, 2L)), 1)
 })
 
-test_that("streamed Parquet output agrees with in-memory scans across batches and rounds", {
+test_that("streamed Parquet output agrees with in-memory scans across batches and steps", {
   d <- make_fastqtl_fixture()
   d$pheno_coord[d$pheno_coord$pheno_name == "empty", "chromosome"] <- "contig/2"
   d$bigsnp$map$chromosome[15L] <- "contig/2"
@@ -287,7 +287,7 @@ test_that("streamed Parquet output agrees with in-memory scans across batches an
   }
   sorted_nominal <- function(rows) {
     rows <- as.data.frame(rows)
-    rows <- as.data.frame(rows[order(rows$round, rows$pheno, rows$snp), names(expected$nominal)])
+    rows <- as.data.frame(rows[order(rows$step, rows$pheno, rows$snp), names(expected$nominal)])
     rownames(rows) <- NULL
     rows
   }
@@ -300,16 +300,16 @@ test_that("streamed Parquet output agrees with in-memory scans across batches an
   expect_identical(streamed$lead, expected$lead)
   expect_s3_class(streamed$nominal, "Dataset")
   expect_setequal(names(streamed$nominal), c(
-    "pheno", "chromosome", "snp", "beta", "se", "t_stat", "pvalue", "round",
-    "cor", "p_perm", "p_beta", "p_emp2", "analysis", "step", "conditioning_snps", "indep"
+    "pheno", "chromosome", "snp", "beta", "se", "t_stat", "pvalue", "step",
+    "cor", "p_perm", "p_beta", "p_emp2", "analysis", "conditioning_snps", "indep"
   ))
   expect_error(run(path), "not empty")
   expect_identical(sorted_nominal(streamed$nominal), sorted_nominal(expected$nominal))
   nominal_path <- file.path(path, "fastqtl", "stepwise")
   parts <- list.files(nominal_path, pattern = "^part-.*[.]parquet$", recursive = TRUE)
-  expect_true(any(grepl("^chromosome=1/round=1/", parts)))
-  expect_true(any(grepl("^chromosome=contig%2F2/round=0/", parts)))
-  expect_gt(sum(grepl("^chromosome=1/round=0/", parts)), 2L)
+  expect_true(any(grepl("^chromosome=1/step=1/", parts)))
+  expect_true(any(grepl("^chromosome=contig%2F2/step=0/", parts)))
+  expect_gt(sum(grepl("^chromosome=1/step=0/", parts)), 2L)
   rows_per_part <- vapply(file.path(nominal_path, parts), function(part) {
     nrow(arrow::read_parquet(part, as_data_frame = FALSE))
   }, numeric(1L))
@@ -510,6 +510,6 @@ test_that("native scans read both FBMs with R extraction disabled", {
   perm <- run_fastqtl_fixture(d, mode = "permutation", n_perm = 64L,
                              conditional_rounds = 2L, do_allbutone = TRUE,
                              threads = 2L)
-  expect_equal(max(perm$lead$round), 1L)
+  expect_equal(max(perm$lead$step), 1L)
   expect_setequal(unique(perm$allbutone$indep), 1:2)
 })

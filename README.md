@@ -208,10 +208,16 @@ smoothed pi0 estimate, falling back to pi0 = 1 when the estimate is invalid.
 Stepwise selection uses the nominal threshold at every stage.
 
 SNP rows include `pheno`, `chromosome`, `snp`, `beta`, `se`, `t_stat`,
-`pvalue` and `round`. Conditional output adds `analysis`, `step`,
+`pvalue` and `step`. Conditional output adds `analysis`,
 `conditioning_snps` and `indep`, the index of the omitted lead in an
 all-but-one scan. Read `fit$nominal` for stepwise rows and `fit$allbutone`
 for all-but-one rows. Set `return_nominal = FALSE` for the lead summary alone.
+`step = 0` is the marginal scan. In stepwise conditioning it counts the
+selected variants already in the model; in all-but-one fits it is the number
+of other selected variants included as covariates. `indep` identifies which
+lead was omitted. SNP and lead tables have one `step` column and no `round`
+column; new Parquet partitions use `step=`. The `conditional_rounds` argument
+remains a compatibility alias for `max_steps`.
 FDR summaries are reported at the lead level. Permutation mode adds the
 following SNP columns, with missing values for stages run in nominal mode.
 
@@ -239,7 +245,7 @@ unchanged. See the [FastQTL comparison](https://github.com/francois-a/fastqtl/bl
 and [PLINK EMP1 implementation](https://github.com/chrchang/plink-ng/blob/66bc5af039e03c6a2df93ab518a5f59049125fd9/1.9/plink_assoc.c#L9080-L9116).
 
 With `output_dir`, SNP rows stream to
-`fastqtl/nominal/chromosome=<chromosome>/round=<round>/part-*.parquet` for
+`fastqtl/nominal/chromosome=<chromosome>/step=<step>/part-*.parquet` for
 a marginal scan. Conditional scans use `fastqtl/stepwise` and
 `fastqtl/allbutone` with the same partition layout.
 `fit$nominal` is a lazy Arrow Dataset when there are SNP rows. The final lead
@@ -254,7 +260,7 @@ such as `"22"` are read as chromosome strings.
 saved <- arrow::open_dataset(
   "results/native/fastqtl/nominal",
   partitioning = arrow::hive_partition(
-    chromosome = arrow::utf8(), round = arrow::int32(), null_fallback = ""
+    chromosome = arrow::utf8(), step = arrow::int32(), null_fallback = ""
   )
 )
 ```
@@ -288,7 +294,7 @@ for the pinned tensorQTL sample and reference comparisons.
 
 # Notes
 
-Native output uses Arrow datasets partitioned by chromosome and round. The
+Native output uses Arrow datasets partitioned by chromosome and step. The
 legacy engine writes phenotype partitions under `output_dir/stepwise` and
 `output_dir/allbutone`.
 
@@ -333,3 +339,8 @@ and permutation p-values with FastQTL and PLINK 2 and reports workload-specific
 timings. It builds from bundled evidence without downloading data or running
 external tools. After installing a built package, open it with
 `vignette("qtl-validation", package = "bigQTL")`.
+
+The [licensing review](docs/plans/licensing-review.md) records FastQTL
+provenance and the GPL-3 distribution requirements arising from the compiled
+bigstatsr/rmio code. It recommends a GPL-3 software release with appropriate
+notices; the project's license declaration has not been changed by that review.

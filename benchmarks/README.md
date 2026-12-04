@@ -76,7 +76,7 @@ python3 benchmarks/run_arrow_output.py /tmp/bigqtl-geuvadis/genes-8-window-10000
   --report /tmp/arrow-output-permutation.json --permutations 1000 --repeats 1
 ```
 
-The comparison aligns SNP rows by phenotype, SNP, and round. It checks exact
+The comparison aligns SNP rows by phenotype, SNP, and step. It checks exact
 native-to-native statistics and lead tables and uses numerical tolerances for
 the legacy comparison. The permutation run uses the same fixed-count procedure
 and seed for both native implementations.

@@ -110,9 +110,13 @@ fits as well as the marginal fit. Defaults to FALSE; requires permutation mode.}
 }
 \value{
 A list with \code{nominal}, \code{lead}, and \code{metadata}. The lead table
-includes one row per scanned phenotype and round, with scan and beta-fit
+includes one row per scanned phenotype/model, with scan and beta-fit
 status, cis and tested counts, nominal and adjusted p-values, and the
-cumulative conditioning variant IDs. In permutation mode, \code{nominal}
+cumulative conditioning variant IDs. SNP and lead tables use \code{step} for
+the number of selected genotype covariates (zero for a marginal scan).
+In all-but-one scans, \code{indep} identifies the omitted lead and \code{step}
+counts the other selected variants. There is no \code{round} output column;
+Parquet partitions also use \code{step}. In permutation mode, \code{nominal}
 also includes \code{cor}, the residual Pearson correlation, \code{p_perm}, the
 pointwise empirical permutation p-value (EMP1), \code{p_emp2}, the empirical
 permutation p-value using the maximum absolute correlation across the cis

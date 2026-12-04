@@ -107,7 +107,7 @@ head(marginal_df[order(marginal_df$pvalue), c("pheno", "snp", "beta", "pvalue")]
 ```
 
 SNP-wise BH FDR is not calculated by the native engine. The returned Dataset
-uses chromosome and round Hive partitions.
+uses chromosome and step Hive partitions.
 
 ## 3. Full conditional analysis with `bigQTL()`
 

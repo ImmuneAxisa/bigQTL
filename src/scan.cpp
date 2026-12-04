@@ -558,7 +558,7 @@ Rcpp::List export_gene(Result& result, Index index, double df, Index n_perm,
     const auto& context = output.current_context();
     summary.push_back(static_cast<int>(index + 1), "phenotype_index");
     summary.push_back(context.analysis, "analysis");
-    summary.push_back(context.round, "round");
+    summary.push_back(context.step, "step");
     summary.push_back(context.indep, "indep");
     const Rcpp::CharacterVector label = context.conditioning_snps.empty() ?
         Rcpp::CharacterVector::create(NA_STRING) :
@@ -630,8 +630,8 @@ Rcpp::List conditional_scan(const Scan& initial, std::vector<Task>& tasks, int c
         Values{}.swap(result.y);
     };
     const auto emit = [&](Index index, const Task& task, Result& result, Index n_perm, double df,
-                          const char* analysis, int round, int indep) {
-        output.set_context({analysis, round, indep, output.conditioning_label(task.conditioning)});
+                          const char* analysis, int step, int indep) {
+        output.set_context({analysis, step, indep, output.conditioning_label(task.conditioning)});
         summaries.push_back(export_gene(result, index, df, n_perm, initial.n_perm != 0,
                                         initial.return_nominal, output, task.conditioning));
     };
@@ -684,17 +684,17 @@ Rcpp::List conditional_scan(const Scan& initial, std::vector<Task>& tasks, int c
         for (Index omit = 0; omit < selected.size(); ++omit) {
             task.conditioning = selected;
             task.conditioning.erase(task.conditioning.begin() + omit);
-            const int round = static_cast<int>(task.conditioning.size());
+            const int step = static_cast<int>(task.conditioning.size());
             const int indep = static_cast<int>(omit + 1);
             if (omit + 1 == selected.size() && last_passing.lead >= 0) {
-                emit(i, task, last_passing, conditional_perms, last_df, "allbutone", round, indep);
+                emit(i, task, last_passing, conditional_perms, last_df, "allbutone", step, indep);
             } else {
                 const Values basis = augmented_basis(initial, task.conditioning);
                 const Scan scan = initial.with_basis(basis, conditional_perms);
                 Result result;
                 fit_stage(scan, task, result);
                 finish_permutations(scan, task, result);
-                emit(i, task, result, scan.n_perm, scan.df, "allbutone", round, indep);
+                emit(i, task, result, scan.n_perm, scan.df, "allbutone", step, indep);
             }
         }
     }

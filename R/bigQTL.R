@@ -32,7 +32,7 @@
 #'   (default FALSE). Requires the native engine and permutation mode.
 #'
 #' @return List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
-#'   stepwise_dir, allbutone_dir. Native scans stream Hive chromosome/round
+#'   stepwise_dir, allbutone_dir. Native scans stream Hive chromosome/step
 #'   partitions and omit SNP-wise BH FDR.
 #' @export
 run_conditional_qtl <- function(
@@ -283,7 +283,7 @@ bigQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
 #'   settings.
 #'
 #' @return List with elements stepwise (Arrow dataset), allbutone (NULL),
-#'   stepwise_dir, allbutone_dir. Native scans stream chromosome/round partitions.
+#'   stepwise_dir, allbutone_dir. Native scans stream chromosome/step partitions.
 #' @export
 marginalQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
                         cis_window = 1e6, do_rint = TRUE, min_snps = 20,

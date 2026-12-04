@@ -52,7 +52,7 @@ settings.}
 }
 \value{
 List with elements stepwise (Arrow dataset), allbutone (NULL),
-stepwise_dir, allbutone_dir. Native scans stream chromosome/round partitions.
+stepwise_dir, allbutone_dir. Native scans stream chromosome/step partitions.
 }
 \description{
 A convenience wrapper around \code{run_conditional_qtl()} that disables

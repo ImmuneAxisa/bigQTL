@@ -1,11 +1,12 @@
 #!/usr/bin/env Rscript
-# Compare the saved nominal output by phenotype, SNP and scan round.
+# Compare saved statistics by phenotype, SNP and conditioning step.
+# Normalize the archived round column only when reading historical output.
 args <- commandArgs(trailingOnly = TRUE)
 if (!length(args) %in% c(4L, 5L) || (length(args) == 5L && args[5L] != "permutation")) {
   stop("Usage: Rscript benchmarks/compare_arrow_output.R <new> <old> <legacy or -> <report> [permutation]")
 }
 
-key <- c("pheno", "snp", "round")
+key <- c("pheno", "snp", "step")
 statistics <- c("beta", "se", "t_stat", "pvalue")
 if (length(args) == 5L) statistics <- c(statistics, "cor", "p_perm", "p_beta", "p_emp2")
 read_stats <- function(path, layout) {
@@ -15,18 +16,24 @@ read_stats <- function(path, layout) {
   files <- list.files(root, pattern, recursive = TRUE, full.names = TRUE)
   stopifnot(length(files) > 0L)
   dataset <- if (layout == "new") {
-    arrow::open_dataset(
-      root, partitioning = arrow::hive_partition(chromosome = arrow::utf8(), round = arrow::int32())
-    )
+    stage <- if (any(startsWith(basename(dirname(files)), "step="))) "step" else "round"
+    partitioning <- do.call(arrow::hive_partition,
+                            setNames(list(arrow::utf8(), arrow::int32()), c("chromosome", stage)))
+    arrow::open_dataset(root, partitioning = partitioning)
   } else arrow::open_dataset(if (layout == "old") files else root)
   if (layout == "new") {
-    stopifnot(all(c("chromosome", "round") %in% names(dataset)), !"fdr" %in% names(dataset))
+    stopifnot("chromosome" %in% names(dataset), any(c("step", "round") %in% names(dataset)),
+              !"fdr" %in% names(dataset))
   }
-  columns <- c("pheno", "snp", statistics, if ("round" %in% names(dataset)) "round",
+  columns <- c("pheno", "snp", statistics, intersect(c("step", "round"), names(dataset)),
                if (layout == "new") "chromosome")
   values <- data.table::as.data.table(as.data.frame(arrow::Scanner$create(dataset, columns = columns)$ToTable()))
-  if (!"round" %in% names(values)) values[, round := 0L]
-  values[, round := as.integer(round)]
+  if (!"step" %in% names(values) && "round" %in% names(values)) {
+    data.table::setnames(values, "round", "step")
+  }
+  if (!"step" %in% names(values)) values[, step := 0L]
+  if ("round" %in% names(values)) values[, round := NULL]
+  values[, step := as.integer(step)]
   stopifnot(!anyNA(values[, ..key]), !anyDuplicated(values, by = key))
   data.table::setorderv(values, key)
   chromosomes <- NULL
@@ -79,7 +86,9 @@ gc()
 legacy <- if (args[3L] != "-") compare(new, read_stats(args[3L], "legacy"))
 read_lead <- function(path) {
   result <- data.table::as.data.table(arrow::read_parquet(file.path(path, "fastqtl", "lead.parquet")))
-  data.table::setorderv(result, c("pheno", "round"))
+  if (!"step" %in% names(result)) data.table::setnames(result, "round", "step")
+  if ("round" %in% names(result)) result[, round := NULL]
+  data.table::setorderv(result, c("pheno", "step"))
 }
 new_lead <- read_lead(args[1L])
 old_lead <- read_lead(args[2L])

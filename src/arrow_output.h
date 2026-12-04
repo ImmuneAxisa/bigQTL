@@ -160,7 +160,7 @@ Owned<ArrowArray> export_column(Column&& source) {
 
 struct Context {
     std::string analysis = "nominal";
-    int round = 0;
+    int step = 0;
     int indep = NA_INTEGER;
     std::string conditioning_snps;
 };
@@ -173,7 +173,7 @@ class Rows {
 
     std::array<StringColumn, 3> strings;
     std::array<FixedColumn<double>, 8> doubles;
-    FixedColumn<int32_t> rounds, steps, independent;
+    FixedColumn<int32_t> steps, independent;
     StringColumn analyses, conditioning;
 
     struct StructArray : Children<ArrowArray> {
@@ -183,7 +183,7 @@ class Rows {
 public:
     using Statistics = std::array<double, double_names.size()>;
 
-    size_t size() const { return rounds.values.size(); }
+    size_t size() const { return steps.values.size(); }
 
     bool fits(std::string_view pheno, std::string_view chromosome, std::string_view snp,
               const Context& context, bool conditional) const {
@@ -198,10 +198,9 @@ public:
         strings[0].append(pheno);
         strings[1].append(chromosome);
         strings[2].append(snp);
-        rounds.append(context.round);
+        steps.append(context.step);
         if (conditional) {
             analyses.append(context.analysis);
-            steps.append(context.round);
             independent.append(context.indep, context.indep != NA_INTEGER);
             conditioning.append(context.conditioning_snps, !context.conditioning_snps.empty());
         }
@@ -220,13 +219,12 @@ public:
         for (size_t j = 0; j < strings.size(); ++j) add(strings[j], "u", string_names[j]);
         const size_t n_stats = permutation ? doubles.size() : 4;
         for (size_t j = 0; j < n_stats; ++j) {
-            if (j == 4) add(rounds, "i", "round");
+            if (j == 4) add(steps, "i", "step");
             add(doubles[j], "g", double_names[j]);
         }
-        if (!permutation) add(rounds, "i", "round");
+        if (!permutation) add(steps, "i", "step");
         if (conditional) {
             add(analyses, "u", "analysis");
-            add(steps, "i", "step");
             add(independent, "i", "indep");
             add(conditioning, "u", "conditioning_snps");
         }
@@ -267,7 +265,7 @@ class Output {
         if (!rows.size()) return;
         auto batch = rows.export_batch(permutation, conditional);
         batch.push_back(context.analysis, "analysis");
-        batch.push_back(context.round, "round");
+        batch.push_back(context.step, "step");
         batch.push_back(context.indep, "indep");
         rows = Rows{};
         if (sink.isNULL()) {
@@ -295,13 +293,13 @@ public:
            bool permutation, bool conditional)
         : phenotypes(options["phenotype_ids"]), chromosomes(options["chromosomes"]),
           snps(options["snp_ids"]),
-          context{"nominal", Rcpp::as<int>(options["round"]), NA_INTEGER, {}},
+          context{"nominal", Rcpp::as<int>(options["step"]), NA_INTEGER, {}},
           max_rows(Rcpp::as<int>(options["max_rows"])), permutation(permutation),
           conditional(conditional),
           sink(options["sink"]) {
         if (static_cast<size_t>(phenotypes.size()) != phenotypes_count ||
             static_cast<size_t>(chromosomes.size()) != phenotypes_count ||
-            static_cast<size_t>(snps.size()) != snp_count || context.round < 0 || max_rows < 1 ||
+            static_cast<size_t>(snps.size()) != snp_count || context.step < 0 || max_rows < 1 ||
             (!sink.isNULL() && !Rf_isFunction(sink))) {
             Rcpp::stop("Invalid Arrow output metadata.");
         }
@@ -310,7 +308,7 @@ public:
     const Context& current_context() const { return context; }
 
     void set_context(Context next) {
-        if (context.round != next.round || context.analysis != next.analysis ||
+        if (context.step != next.step || context.analysis != next.analysis ||
             context.indep != next.indep || context.conditioning_snps != next.conditioning_snps) {
             flush();
             context = std::move(next);

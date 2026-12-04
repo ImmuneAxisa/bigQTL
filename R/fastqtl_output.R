@@ -15,12 +15,12 @@ fastqtl_output_open <- function(output_dir) {
   output
 }
 
-fastqtl_output_write_batch <- function(output, chromosome, round, batch, analysis = "nominal") {
+fastqtl_output_write_batch <- function(output, chromosome, step, batch, analysis = "nominal") {
   output$next_file <- output$next_file + 1L
   directory <- file.path(
     output$path, analysis,
     paste0("chromosome=", utils::URLencode(chromosome, reserved = TRUE, repeated = TRUE)),
-    paste0("round=", round)
+    paste0("step=", step)
   )
   if (!dir.exists(directory) && !dir.create(directory, recursive = TRUE, showWarnings = FALSE)) {
     stop("Cannot create FastQTL partition directory ", directory, call. = FALSE)

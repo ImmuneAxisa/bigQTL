@@ -3,7 +3,7 @@
 Design for review • December 2026
 
 The [progressive output design](progressive-output.md) describes the current
-native row batches, chromosome and round partitions, and lazy output Dataset.
+native row batches, chromosome and step partitions, and lazy output Dataset.
 It also describes the memory costs that depend on the scan itself.
 
 ## Decision and scope

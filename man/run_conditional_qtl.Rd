@@ -69,7 +69,7 @@ settings. Use \code{mode = "permutation"} to add initial permutation inference.}
 }
 \value{
 List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
-stepwise_dir, allbutone_dir. Native scans stream Hive chromosome/round
+stepwise_dir, allbutone_dir. Native scans stream Hive chromosome/step
 partitions and omit SNP-wise BH FDR.
 }
 \description{
