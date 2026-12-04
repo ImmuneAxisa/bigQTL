@@ -29,4 +29,31 @@ BIGQTL_BENCH_PROFILE_METHOD=native_permutation_memory \
 
 The parity checks require the same nominal phenotype–variant pairs, aligned effects and standard errors within absolute plus relative tolerance, and agreement in log-scale nominal p-values. Permutation comparisons also require the same lead and cis count per phenotype. The two backends draw independent permutation sequences even when given the same seed. The harness reports empirical and beta-adjusted p-value differences without treating them as shared-permutation comparisons.
 
+## Arrow output comparison
+
+Install the old and new native implementations into separate R libraries. Use
+the prepared 301-phenotype panel for nominal timing and the eight-phenotype panel
+for permutation parity. Each run uses a fresh R process with one analysis worker,
+one BLAS thread, and read-only mapped float32 dosages. The nominal comparison
+runs one warmup and three timed repeats in randomized order and includes the
+legacy `marginalQTL()` disk path. Elapsed time covers the scan and output. Sampled
+peak RSS covers the process and descendants, including setup.
+
+```sh
+python3 benchmarks/run_arrow_output.py /tmp/bigqtl-geuvadis/genes-301-window-1000000 \
+  --old-library /path/to/old-lib --new-library /path/to/arrow-lib \
+  --rscript /path/to/Rscript --work-dir /tmp/bigqtl-arrow-nominal \
+  --report /tmp/arrow-output-nominal.json
+python3 benchmarks/run_arrow_output.py /tmp/bigqtl-geuvadis/genes-8-window-1000000 \
+  --old-library /path/to/old-lib --new-library /path/to/arrow-lib \
+  --rscript /path/to/Rscript --work-dir /tmp/bigqtl-arrow-permutation \
+  --report /tmp/arrow-output-permutation.json --permutations 1000 --repeats 1
+```
+
+The comparison aligns SNP rows by phenotype, SNP, and round. It checks exact
+native-to-native statistics and lead tables and uses numerical tolerances for
+the legacy comparison. The permutation run uses the same fixed-count procedure
+and seed for both native implementations.
+[Nominal run record](arrow-output-nominal.json) · [Permutation run record](arrow-output-permutation.json)
+
 [Recorded benchmark results](results.md)

@@ -1,12 +1,13 @@
 #!/usr/bin/env Rscript
 # Compare the saved nominal output by phenotype, SNP and scan round.
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) != 4L) {
-  stop("Usage: Rscript benchmarks/compare_arrow_output.R <new> <old> <legacy> <report>")
+if (!length(args) %in% c(4L, 5L) || (length(args) == 5L && args[5L] != "permutation")) {
+  stop("Usage: Rscript benchmarks/compare_arrow_output.R <new> <old> <legacy or -> <report> [permutation]")
 }
 
 key <- c("pheno", "snp", "round")
 statistics <- c("beta", "se", "t_stat", "pvalue")
+if (length(args) == 5L) statistics <- c(statistics, "cor", "p_perm", "p_beta", "p_emp2")
 read_stats <- function(path, layout) {
   root <- switch(layout, new = file.path(path, "fastqtl", "nominal"),
                  old = file.path(path, "fastqtl"), legacy = file.path(path, "stepwise"))
@@ -21,16 +22,23 @@ read_stats <- function(path, layout) {
   if (layout == "new") {
     stopifnot(all(c("chromosome", "round") %in% names(dataset)), !"fdr" %in% names(dataset))
   }
-  columns <- c("pheno", "snp", statistics, if ("round" %in% names(dataset)) "round")
+  columns <- c("pheno", "snp", statistics, if ("round" %in% names(dataset)) "round",
+               if (layout == "new") "chromosome")
   values <- data.table::as.data.table(as.data.frame(arrow::Scanner$create(dataset, columns = columns)$ToTable()))
   if (!"round" %in% names(values)) values[, round := 0L]
   values[, round := as.integer(round)]
   stopifnot(!anyNA(values[, ..key]), !anyDuplicated(values, by = key))
   data.table::setorderv(values, key)
+  chromosomes <- NULL
   shard_rows <- if (layout == "new") {
+    chromosomes <- sort(unique(values$chromosome))
+    expected <- sort(unique(utils::URLdecode(sub("^chromosome=", "", basename(dirname(dirname(files)))))))
+    chromosome_count <- values[, data.table::uniqueN(chromosome), by = pheno]$V1
+    stopifnot(!anyNA(values$chromosome), identical(chromosomes, expected), all(chromosome_count == 1L))
     vapply(files, function(file) arrow::ParquetFileReader$create(file)$num_rows, numeric(1L))
   }
-  list(values = values, files = length(files), columns = names(dataset), shard_rows = shard_rows)
+  list(values = values, files = length(files), columns = names(dataset), chromosomes = chromosomes,
+       shard_rows = shard_rows)
 }
 
 compare <- function(reference, other, exact = FALSE) {
@@ -68,7 +76,7 @@ old <- read_stats(args[2L], "old")
 baseline <- compare(new, old, exact = TRUE)
 rm(old)
 gc()
-legacy <- compare(new, read_stats(args[3L], "legacy"))
+legacy <- if (args[3L] != "-") compare(new, read_stats(args[3L], "legacy"))
 read_lead <- function(path) {
   result <- data.table::as.data.table(arrow::read_parquet(file.path(path, "fastqtl", "lead.parquet")))
   data.table::setorderv(result, c("pheno", "round"))
@@ -81,10 +89,11 @@ changed_lead_columns <- changed_lead_columns[!vapply(changed_lead_columns, funct
 }, logical(1L))]
 lead <- list(rows = nrow(new_lead), identical = !length(changed_lead_columns),
              changed_columns = as.list(changed_lead_columns))
-report <- list(new = list(pairs = nrow(new$values), files = new$files, columns = new$columns),
+report <- list(new = list(pairs = nrow(new$values), files = new$files, columns = new$columns,
+                         chromosomes = as.list(new$chromosomes)),
                new_shard_rows = unname(new$shard_rows),
                old_native = baseline, legacy = legacy, native_lead = lead)
 jsonlite::write_json(report, args[4L], auto_unbox = TRUE, pretty = TRUE)
-if (!baseline$pass || !legacy$pass || !lead$identical) {
-  stop("Nominal parity gate failed. See ", args[4L])
+if (!baseline$pass || (!is.null(legacy) && !legacy$pass) || !lead$identical) {
+  stop("Arrow output parity gate failed. See ", args[4L])
 }

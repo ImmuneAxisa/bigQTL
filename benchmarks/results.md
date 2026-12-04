@@ -4,7 +4,60 @@ The benchmark uses the public tensorQTL GEUVADIS example at commit `0c4db65a0cdc
 
 The measurements use a Linux x86-64 cloud VM on an AMD EPYC 9V74 host with a two-CPU quota, an 8 GiB cgroup memory limit, and overlay storage. R 4.5.3 uses OpenBLAS 0.3.34, and bigQTL was built with GCC 16.2.0. Each method uses one analysis worker and one BLAS thread. Timed repeats follow a warm-up and report elapsed wall time. The initial benchmark workloads ran concurrently, which can add wall-time variation on this VM. The current stock-accessor measurements below ran sequentially. VCF/BED preparation and loading the FBMs are separate from the mapping times. The independent-stream FastQTL comparison gates lead identity and cis counts, while the nominal comparisons use pair IDs, beta, standard error, and log-scale p-values.
 
-## Current nominal scan and SNP-wise permutation reports
+## Native Arrow C Data output and row-based flushing
+
+The new output path assembles SNP columns in C++ and imports native buffers
+through Arrow's C Data Interface. It writes synchronous Parquet chunks under
+Hive chromosome/round partitions. `output_rows` defaults to 1,000,000 rows per
+chunk; a locus can span files while retaining the same complete-locus inference.
+SNP-wise BH and the `fdr` column are removed. A chromosome string column is added.
+Lead Storey q-values remain. The compiled stock bigstatsr regression and stock
+FBM accessors are unchanged. The output changes do not add a libarrow C++ linking
+dependency or a missing-value scan.
+
+Fresh-process measurements used the full 301-phenotype chr18 panel with
+2,927,819 cis pairs, one warm-up per method and three timed repeats in randomized
+sequential order. Analysis workers and BLAS threads were set to one. Mapping
+elapsed times include result assembly and disk output, excluding FBM setup.
+Peak RSS was sampled for the complete R process tree, including setup; it is
+not a kernel-only memory measurement. [Run record](arrow-output-nominal.json)
+
+| Method | Median seconds | Range seconds | Median peak RSS MiB | Output MiB | Files |
+|---|---:|---:|---:|---:|---:|
+| Vanilla bigQTL, Parquet | 33.334 | 32.406–33.457 | 925.2 | 109.48 | 301 |
+| Previous native output, Parquet | 29.534 | 29.431–30.088 | 1,186.2 | 98.44 | 7 |
+| Native Arrow output, Parquet | 26.369 | 26.170–26.398 | 1,016.1 | 97.76 | 6 |
+
+The new path took 20.9% less elapsed time than vanilla bigQTL and 10.7% less
+than the previous native output. Its median peak RSS was 14.3% lower than the
+previous native path, while remaining higher than vanilla on this workload.
+These measurements cover the combined output refactor and BH removal; they do
+not isolate the C Data Interface's effect. Output schemas differ as described
+above, and Parquet writing/compression settings remain the existing defaults.
+
+All 2,927,819 keyed SNP rows matched the previous native output exactly in beta,
+SE, signed t statistic and nominal p-value. All 301 native lead rows also matched
+exactly. Against vanilla bigQTL, maximum absolute differences were 3.43 × 10⁻¹³
+in beta, 9.09 × 10⁻¹⁴ in SE, and 4.33 × 10⁻¹² in log10 p. The five SNP files
+contained 1,000,000, 274,063, 1,000,000, 188,340 and 465,416 rows, each at or below
+the configured threshold; the sixth file is the lead table.
+
+The full test suite passed 284 assertions with no failures or skips, including
+the pinned FastQTL reference. `R CMD check` completed with Status: OK. Tests cover
+exact statistics across chunk sizes/workers, a locus split into several files,
+Unicode and encoded chromosome labels, garbage collection during writes, and
+writer failure cleanup followed by a successful subsequent scan. The row limit
+bounds output chunk rows; active locus state, computation scratch, strings and
+writer buffers still contribute to total memory.
+
+A separate eight-phenotype check used 1,000 permutations and the same seed in
+both native implementations. All 61,550 SNP rows matched exactly in beta, SE,
+signed t, nominal p, correlation, EMP1, locus-beta p and EMP2, and all eight lead
+rows matched exactly. One observed run took 25.378 seconds with Arrow output and
+25.469 seconds with the previous output path; this is a validation observation,
+not a repeated permutation speed comparison. [Permutation record](arrow-output-permutation.json)
+
+## Earlier stock-accessor scan and SNP-wise permutation reports
 
 The scan now uses bigstatsr's stock FBM and code256 accessors, with the compiled
 `univLinReg5` observed regression. Inputs are required to be finite and pre-imputed.

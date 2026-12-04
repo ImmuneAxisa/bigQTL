@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time nominal Parquet output across separate R package installations."""
+"""Time Parquet output across separate R package installations."""
 
 import argparse
 import json
@@ -46,9 +46,13 @@ def main():
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--permutations", type=int, default=0,
+                        help="Validate native permutation output without warmup or legacy")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
+    if args.permutations < 0 or args.permutations == 1:
+        parser.error("--permutations must be zero or at least two")
 
     rscript = args.rscript.resolve(strict=True)
     work = args.work_dir.resolve()
@@ -60,14 +64,12 @@ def main():
     libraries = {
         OLD: args.old_library.resolve(strict=True),
         NEW: args.new_library.resolve(strict=True),
-        LEGACY: args.old_library.resolve(strict=True),
     }
-    library_paths = {name: str(path) for name, path in libraries.items()}
-    methods = {
-        OLD: "native_nominal_parquet",
-        NEW: "native_nominal_parquet",
-        LEGACY: "current_nominal_parquet",
-    }
+    native_method = "native_permutation_parquet" if args.permutations else "native_nominal_parquet"
+    methods = dict.fromkeys((OLD, NEW), native_method)
+    if not args.permutations:
+        libraries[LEGACY] = libraries[OLD]
+        methods[LEGACY] = "current_nominal_parquet"
     threads = dict.fromkeys(
         ["OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS",
          "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS", "R_DATATABLE_NUM_THREADS"],
@@ -77,7 +79,8 @@ def main():
         **os.environ,
         **threads,
         "BIGQTL_BENCH_MAP_DOSAGES": "1",
-        "BIGQTL_BENCH_NOMINAL_ONLY": "1",
+        "BIGQTL_BENCH_NOMINAL_ONLY": "0" if args.permutations else "1",
+        "BIGQTL_BENCH_PERMUTATIONS": str(args.permutations or 1000),
         "BIGQTL_BENCH_THREADS": "1",
         "BIGQTL_BENCH_RPROF_FILE": "",
         "FASTQTL_BIN": "",
@@ -91,9 +94,11 @@ def main():
         "host": platform.platform(),
         "rscript": str(rscript),
         "inputs": json.loads((inputs / "inputs.json").read_text()),
-        "libraries": library_paths,
+        "libraries": {name: str(path) for name, path in libraries.items()},
         "configuration": {
             "repeats_excluding_warmup": args.repeats,
+            "warmups_per_method": 0 if args.permutations else 1,
+            "permutations": args.permutations,
             "randomization_seed": SEED,
             "workers": 1,
             "threads": threads,
@@ -114,7 +119,7 @@ def main():
         if setting.exists():
             report.setdefault("cgroup_limits", {})[file] = setting.read_text().strip()
     rng = random.Random(SEED)
-    for iteration in range(args.repeats + 1):
+    for iteration in range(1 if args.permutations else 0, args.repeats + 1):
         order = list(methods)
         rng.shuffle(order)
         for method in order:
@@ -168,10 +173,12 @@ def main():
         }
     report["summary"] = summary
     parity_path = work / "parity.json"
+    legacy = "-" if args.permutations else str(work / f"1-{LEGACY}" / "profile")
+    mode = ["permutation"] if args.permutations else []
     status, peak = run_observed(
         [str(rscript), str(BENCHMARKS / "compare_arrow_output.R"),
-         *(str(work / f"1-{method}" / "profile") for method in [NEW, OLD, LEGACY]),
-         str(parity_path)],
+         *(str(work / f"1-{method}" / "profile") for method in [NEW, OLD]),
+         legacy, str(parity_path), *mode],
         {**env, "R_LIBS": str(libraries[NEW])},
         work / "parity.log",
     )

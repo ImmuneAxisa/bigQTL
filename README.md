@@ -198,6 +198,9 @@ Both modes return SNP rows with `pheno`, `chromosome`, `snp`, `beta`, `se`,
 `t_stat`, `pvalue`, and `round`. Set `return_nominal = FALSE` for the lead
 summary alone. Permutation mode adds these columns to the SNP rows.
 
+SNP-wise BH FDR is not calculated and there is no `fdr` column. Lead Storey
+q-values remain available for discovery and conditional round selection.
+
 - `cor` is the residual Pearson correlation.
 - `p_perm` is the pointwise empirical p-value (EMP1), using each SNP's own
   permutation distribution and counting ties at half weight.
