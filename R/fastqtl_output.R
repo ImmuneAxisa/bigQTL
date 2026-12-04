@@ -11,6 +11,7 @@ fastqtl_output_open <- function(output_dir) {
   output$path <- normalizePath(path, mustWork = TRUE)
   output$files <- character()
   output$next_file <- 0L
+  output$pending_rows <- 0
   output
 }
 

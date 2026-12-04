@@ -234,8 +234,14 @@ fastqtl_cis <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
         imported <- fastqtl_import_batch(batch)
         fastqtl_output_write_batch(output, chromosome, batch$round, imported,
                                   analysis = batch$analysis)
+        output$pending_rows <- output$pending_rows + imported$num_rows
         rm(imported)
-        gc(verbose = FALSE)
+        # Imported buffers are outside R's vector heap. Amortize collection
+        # over rows, including when many small conditional files are written.
+        if (output$pending_rows >= output_rows) {
+          gc(verbose = FALSE)
+          output$pending_rows <- 0
+        }
         invisible(NULL)
       }
     } else NULL
@@ -253,6 +259,10 @@ fastqtl_cis <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
                                permute = permute_conditioning)),
       PACKAGE = "bigQTL"
     )
+    if (!is.null(output) && output$pending_rows > 0) {
+      gc(verbose = FALSE)
+      output$pending_rows <- 0
+    }
     leads <- lapply(seq_along(result$leads), function(j) {
       fit <- result$leads[[j]]
       local_index <- if (is.null(fit$phenotype_index)) j else fit$phenotype_index
