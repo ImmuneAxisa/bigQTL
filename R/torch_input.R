@@ -97,7 +97,8 @@ torchqtl_window_indices <- function(input, phenotype_index) {
 # after target-dtype imputation. A host MAF gate cannot recover discarded rows.
 torchqtl_read_tile <- function(input, phenotype_index, offset = 1L,
                               block_variants = 128L, block_bytes = 64 * 1024^2,
-                              maf_threshold = 0, missing = -9) {
+                              maf_threshold = 0, missing = -9,
+                              candidates = torchqtl_window_indices(input, phenotype_index)) {
   if (!inherits(input, "torchqtl_input")) stop("input must be a torchqtl_input", call. = FALSE)
   fastqtl_scalar(offset, "offset", 1, integer = TRUE)
   fastqtl_scalar(block_variants, "block_variants", 1, integer = TRUE)
@@ -106,7 +107,6 @@ torchqtl_read_tile <- function(input, phenotype_index, offset = 1L,
   if (!is.numeric(missing) || length(missing) != 1L || !is.finite(missing)) {
     stop("missing must be a finite numeric sentinel", call. = FALSE)
   }
-  candidates <- torchqtl_window_indices(input, phenotype_index)
   n <- length(input$sample_ids)
   limit <- floor(block_bytes / (64 * n))
   if (limit < 1L) stop("block_bytes cannot hold one genotype variant", call. = FALSE)

@@ -16,8 +16,9 @@ marginalQTL(
   ncores_phenos = 1,
   output_dir = "./qtl_results",
   verbose = FALSE,
-  engine = c("fastqtl", "legacy"),
-  fastqtl_args = list()
+  engine = c("fastqtl", "legacy", "torch"),
+  fastqtl_args = list(),
+  torch_args = list()
 )
 }
 \arguments{
@@ -44,15 +45,16 @@ for a phenotype (default 20)}
 
 \item{verbose}{Logical; print per-phenotype progress messages (default FALSE)}
 
-\item{engine}{Select the legacy regression workflow or the native FastQTL cis
-engine.}
+\item{engine}{Choose native FastQTL, legacy R, or torch nominal scans.}
+
+\item{torch_args}{Named CPU nominal scan options: block_variants, block_bytes and dtype (float32 or float64).}
 
 \item{fastqtl_args}{Named arguments for \code{fastqtl_cis()} overriding inherited
 settings.}
 }
 \value{
 List with elements stepwise (Arrow dataset), allbutone (NULL),
-stepwise_dir, allbutone_dir. Native scans stream chromosome/step partitions.
+stepwise_dir, allbutone_dir. Native scans stream chromosome/step partitions. Torch scans also return a lead table and model metadata.
 }
 \description{
 A convenience wrapper around \code{run_conditional_qtl()} that disables

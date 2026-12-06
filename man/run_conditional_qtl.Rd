@@ -20,9 +20,10 @@ run_conditional_qtl(
   ncores_phenos = 1,
   output_dir = "./qtl_results",
   verbose = FALSE,
-  engine = c("fastqtl", "legacy"),
+  engine = c("fastqtl", "legacy", "torch"),
   fastqtl_args = list(),
-  permute_conditioning = FALSE
+  permute_conditioning = FALSE,
+  torch_args = list()
 )
 }
 \arguments{
@@ -59,7 +60,9 @@ for a phenotype; phenotypes with fewer SNPs are skipped with a warning
 \item{verbose}{Logical; print per-phenotype progress messages (default FALSE).
 Abnormal events (e.g. sd=0, no cis-SNPs) are always emitted as warnings.}
 
-\item{engine}{Execute native joint scans (default) or the legacy R workflow.}
+\item{engine}{Choose native joint scans (default), legacy R, or torch nominal scans.}
+
+\item{torch_args}{Named CPU nominal scan options: block_variants, block_bytes and dtype (float32 or float64).}
 
 \item{fastqtl_args}{Named arguments for \code{fastqtl_cis()} overriding inherited
 settings. Use \code{mode = "permutation"} to add initial permutation inference.}
@@ -70,7 +73,7 @@ settings. Use \code{mode = "permutation"} to add initial permutation inference.}
 \value{
 List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
 stepwise_dir, allbutone_dir. Native scans stream Hive chromosome/step
-partitions and omit SNP-wise BH FDR.
+partitions and omit SNP-wise BH FDR. Torch scans also return a lead table and model metadata.
 }
 \description{
 Performs conditional cis-QTL analysis using stepwise conditioning and

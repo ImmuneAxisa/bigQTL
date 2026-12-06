@@ -1,5 +1,5 @@
-fastqtl_output_open <- function(output_dir) {
-  path <- file.path(output_dir, "fastqtl")
+fastqtl_output_open <- function(output_dir, engine = "fastqtl") {
+  path <- file.path(output_dir, engine)
   if (!dir.exists(path) && !dir.create(path, recursive = TRUE, showWarnings = FALSE)) {
     stop("Cannot create FastQTL output directory ", path, call. = FALSE)
   }

@@ -180,6 +180,27 @@ nominal <- fastqtl_cis(
 )
 ```
 
+For a nominal cis scan on CPU, install R torch and its CPU runtime, then select
+`engine = "torch"` on `marginalQTL()`. Set the phenotype transformation and
+minimum window size explicitly when comparing with Python tensorQTL.
+
+```r
+fit <- marginalQTL(
+  bigpheno, bigsnp, pheno_coord, design_base,
+  engine = "torch", do_rint = FALSE, min_snps = 1L,
+  output_dir = NULL, torch_args = list(block_variants = 128L)
+)
+fit$stepwise  # signed effect, SE, t statistic and two-sided p per pair
+fit$lead      # best tested variant and status per phenotype
+```
+
+With an output directory, the torch engine streams chromosome and step
+partitions under `torch/stepwise` and writes `torch/lead.parquet`.
+`fit$metadata` records precision, sample order and residual degrees of freedom.
+`bigQTL(..., engine = "torch")` applies its usual PC preprocessing before the
+nominal scan. Set both PC counts to zero for a prepared covariate matrix.
+
+
 Coordinates use the same assembly and base numbering as the genotype map.
 Each interval includes both endpoints and is extended on each side by
 `cis_window`. Construct TSS points or strand-dependent intervals beforehand.

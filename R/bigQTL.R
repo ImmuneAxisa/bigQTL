@@ -25,7 +25,9 @@
 #' @param output_dir Directory for Parquet output (default "./qtl_results")
 #' @param verbose Logical; print per-phenotype progress messages (default FALSE).
 #'   Abnormal events (e.g. sd=0, no cis-SNPs) are always emitted as warnings.
-#' @param engine Execute native joint scans (default) or the legacy R workflow.
+#' @param engine Choose native joint scans (default), legacy R, or torch nominal scans.
+#' @param torch_args Named torch nominal scan options: block_variants, block_bytes,
+#'   and dtype (float32 or float64). Torch runs on CPU.
 #' @param fastqtl_args Named arguments for `fastqtl_cis()` overriding inherited
 #'   settings. Use `mode = "permutation"` to add initial permutation inference.
 #' @param permute_conditioning Run permutations during conditional fits too
@@ -33,7 +35,7 @@
 #'
 #' @return List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
 #'   stepwise_dir, allbutone_dir. Native scans stream Hive chromosome/step
-#'   partitions and omit SNP-wise BH FDR.
+#'   partitions and omit SNP-wise BH FDR. Torch scans also return a lead table and model metadata.
 #' @export
 run_conditional_qtl <- function(
     bigpheno,                  # bigPheno object with phenotype data (samples x phenotypes)
@@ -51,10 +53,21 @@ run_conditional_qtl <- function(
     ncores_phenos = 1,         # Cores for across-phenotype parallelisation
     output_dir = "./qtl_results",
     verbose = FALSE,
-    engine = c("fastqtl", "legacy"),
-    fastqtl_args = list(), permute_conditioning = FALSE) {
+    engine = c("fastqtl", "legacy", "torch"),
+    fastqtl_args = list(), permute_conditioning = FALSE, torch_args = list()) {
 
   engine <- match.arg(engine)
+  if (engine == "torch") {
+    if (missing(do_conditioning)) do_conditioning <- FALSE
+    if (missing(do_allbutone)) do_allbutone <- FALSE
+    if (do_conditioning || do_allbutone || permute_conditioning) {
+      stop("The torch engine currently supports nominal marginal scans only")
+    }
+    if (length(fastqtl_args)) stop("Use torch_args with the torch engine")
+    return(torchqtl_scan(bigpheno, bigsnp, pheno_coord, design_base, cis_window,
+                         do_rint, min_snps, output_dir, verbose, torch_args))
+  }
+  if (length(torch_args)) stop("torch_args requires engine = 'torch'")
   if (engine == "fastqtl") {
     if (!is.list(fastqtl_args) ||
         (length(fastqtl_args) && (is.null(names(fastqtl_args)) ||
@@ -277,19 +290,20 @@ bigQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
 #' @param ncores_phenos Cores for across-phenotype parallelisation (default 1)
 #' @param output_dir Directory for Parquet output (default "./qtl_results")
 #' @param verbose Logical; print per-phenotype progress messages (default FALSE)
-#' @param engine Select the legacy regression workflow or the native FastQTL cis
-#'   engine.
+#' @param engine Choose native FastQTL, legacy R, or torch nominal scans.
+#' @param torch_args Named torch nominal scan options: block_variants, block_bytes,
+#'   and dtype (float32 or float64). Torch runs on CPU.
 #' @param fastqtl_args Named arguments for `fastqtl_cis()` overriding inherited
 #'   settings.
 #'
 #' @return List with elements stepwise (Arrow dataset), allbutone (NULL),
-#'   stepwise_dir, allbutone_dir. Native scans stream chromosome/step partitions.
+#'   stepwise_dir, allbutone_dir. Native scans stream chromosome/step partitions. Torch scans also return a lead table and model metadata.
 #' @export
 marginalQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
                         cis_window = 1e6, do_rint = TRUE, min_snps = 20,
                         ncores = 1, ncores_phenos = 1,
                         output_dir = "./qtl_results", verbose = FALSE,
-                        engine = c("fastqtl", "legacy"), fastqtl_args = list()) {
+                        engine = c("fastqtl", "legacy", "torch"), fastqtl_args = list(), torch_args = list()) {
 
   engine <- match.arg(engine)
 
@@ -308,7 +322,8 @@ marginalQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
     output_dir      = output_dir,
     verbose         = verbose,
     engine          = engine,
-    fastqtl_args    = fastqtl_args
+    fastqtl_args    = fastqtl_args,
+    torch_args      = torch_args
   )
 }
 

@@ -152,3 +152,51 @@ test_that("torch tile rejects nonfinite phenotypes and invalid dosage", {
   input$geno[input$g_rows[1], 1] <- 3
   expect_error(torchqtl_read_tile(input, 1), "between 0 and 2")
 })
+
+test_that("public torch nominal scans agree across wrappers and Parquet output", {
+  skip_if_not_installed("torch")
+  if (!torch::torch_is_installed()) skip("CPU libtorch required")
+  d <- make_torch_input_fixture(TRUE)
+  args <- list(bigpheno = d$bigpheno, bigsnp = d$bigsnp, pheno_coord = d$pheno_coord,
+               design_base = d$design, cis_window = 2, do_rint = TRUE, min_snps = 1L,
+               engine = "torch", output_dir = NULL, torch_args = list(block_variants = 1L))
+  memory <- do.call(marginalQTL, args)
+  expect_identical(memory$stepwise$snp, c("rs1", "rs2", "rs3", "rs5"))
+  expect_identical(memory$lead$n_tested, c(3L, 0L))
+  expect_identical(memory$metadata$engine, "torch")
+  ids <- as.integer(sub("s", "", rownames(d$design)))
+  dosage <- d$dosage[ids, 3]
+  dosage[is.na(dosage)] <- mean(dosage, na.rm = TRUE)
+  model <- lm(rint(d$expression[ids, 1]) ~ dosage + d$design)
+  expect_equal(memory$stepwise$beta[3], unname(coef(model)[2]), tolerance = 1e-5)
+  args$output_dir <- tempfile()
+  args$torch_args <- list(block_variants = 3L)
+  disk <- do.call(bigQTL, c(args, list(n_geno_pcs = 0, n_pheno_pcs = 0)))
+  actual <- as.data.frame(disk$stepwise)
+  actual <- actual[match(memory$stepwise$snp, actual$snp), names(memory$stepwise)]
+  rownames(actual) <- NULL
+  expect_equal(as.data.frame(actual), memory$stepwise, tolerance = 1e-5)
+  expect_equal(as.data.frame(arrow::read_parquet(file.path(args$output_dir, "torch", "lead.parquet"))),
+               disk$lead)
+  expect_error(do.call(marginalQTL, args), "not empty")
+  expect_error(do.call(run_conditional_qtl, c(args, list(do_conditioning = TRUE))), "nominal")
+  args["output_dir"] <- list(NULL)
+  args$min_snps <- 10
+  expect_identical(do.call(marginalQTL, args)$stepwise, fastqtl_nominal_template(FALSE, TRUE))
+})
+
+test_that("a failed torch scan can retry its output directory", {
+  skip_if_not_installed("torch")
+  if (!torch::torch_is_installed()) skip("CPU libtorch required")
+  d <- make_torch_input_fixture()
+  dir <- tempfile()
+  run <- function() marginalQTL(d$bigpheno, d$bigsnp, d$pheno_coord, d$design,
+                                min_snps = 1, engine = "torch", output_dir = dir,
+                                torch_args = list(block_variants = 1L))
+  old <- d$bigsnp$genotypes[1, 2]
+  d$bigsnp$genotypes[1, 2] <- Inf
+  expect_error(run(), "finite")
+  expect_length(list.files(file.path(dir, "torch"), all.files = TRUE, no.. = TRUE), 0L)
+  d$bigsnp$genotypes[1, 2] <- old
+  expect_s3_class(run()$stepwise, "Dataset")
+})

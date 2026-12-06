@@ -1,6 +1,5 @@
 #!/usr/bin/env Rscript
-# Engineering comparison for chunks 1A/1B, using the internal FBM and dense
-# interfaces before public torch dispatch is added in chunk 1C.
+# Exercise the public marginal workflow against the pinned Python release.
 main <- function() {
   args <- commandArgs(trailingOnly = TRUE)
   if (length(args) != 3L) {
@@ -8,7 +7,7 @@ main <- function() {
   }
   script <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE))
   root <- normalizePath(file.path(dirname(script), "../.."), mustWork = TRUE)
-  for (name in c("fastqtl.R", "torch_input.R", "torch_core.R")) source(file.path(root, "R", name))
+  pkgload::load_all(root, quiet = TRUE)
   if (file.exists(args[3L])) stop("Report already exists: ", args[3L])
   directory <- normalizePath(args[1L], mustWork = TRUE)
   reference_file <- normalizePath(args[2L], mustWork = TRUE)
@@ -37,34 +36,25 @@ main <- function() {
   bigpheno <- list(pheno = bigstatsr::as_FBM(as.matrix(expression[, -1L, drop = FALSE])),
                    rowData = data.frame(sample_name = samples),
                    colData = data.frame(pheno_name = colnames(expression)[-1L]))
-  input <- torchqtl_prepare_input(bigpheno, bigsnp, coords, design, cis_window = manifest$cis_window)
   torch::torch_set_num_threads(1L)
-  projection <- torchqtl_residualizer(input$C, length(samples))
-  scan <- function(block_variants) {
-    rows <- list()
-    for (phenotype_index in seq_along(input$phenotype_ids)) {
-      offset <- 1L
-      repeat {
-        tile <- torchqtl_read_tile(input, phenotype_index, offset = offset,
-                                   block_variants = block_variants)
-        if (nrow(tile$G)) {
-          fit <- torchqtl_nominal(tile$G, tile$Y, residualizer = projection)
-          rows[[length(rows) + 1L]] <- data.frame(
-            variant_id = rownames(tile$G), phenotype_id = rownames(tile$Y),
-            cor = as.numeric(fit$cor), beta = as.numeric(fit$beta),
-            se = as.numeric(fit$se), t_stat = as.numeric(fit$t_stat), pvalue = as.numeric(fit$pvalue)
-          )
-        }
-        if (tile$done) break
-        offset <- tile$next_offset
-      }
-    }
-    do.call(rbind, rows)
+  scan <- function(block_variants, output_dir = NULL) {
+    fit <- marginalQTL(bigpheno, bigsnp, coords, design, cis_window = manifest$cis_window,
+                       do_rint = FALSE, min_snps = 1L, output_dir = output_dir, engine = "torch",
+                       torch_args = list(block_variants = block_variants))
+    rows <- as.data.frame(fit$stepwise)
+    df <- fit$metadata$df
+    data.frame(variant_id = rows$snp, phenotype_id = rows$pheno,
+               cor = rows$t_stat / sqrt(df + rows$t_stat^2), beta = rows$beta,
+               se = rows$se, t_stat = rows$t_stat, pvalue = rows$pvalue)
   }
   elapsed <- system.time(actual <- scan(127L))[["elapsed"]]
-  alternate <- scan(1024L)
+  parquet_dir <- tempfile("torch-nominal-")
+  on.exit(unlink(parquet_dir, recursive = TRUE), add = TRUE)
+  alternate <- scan(1024L, parquet_dir)
   key <- function(x) paste(x$phenotype_id, x$variant_id, sep = "\t")
-  stopifnot(!anyDuplicated(key(actual)), identical(key(actual), key(alternate)))
+  stopifnot(!anyDuplicated(key(actual)), !anyDuplicated(key(alternate)),
+            setequal(key(actual), key(alternate)))
+  alternate <- alternate[match(key(actual), key(alternate)), ]
   expected <- read.delim(reference_file, check.names = FALSE)
   stopifnot(!anyDuplicated(key(expected)), setequal(key(actual), key(expected)))
   expected <- expected[match(key(actual), key(expected)), ]
@@ -85,13 +75,14 @@ main <- function() {
   tile_passed <- all(vapply(tile_errors, function(x) x <= 1e-5, logical(1L)))
   report <- list(
     passed = passed && tile_passed, pairs = nrow(actual), phenotypes = nrow(coords),
-    samples = length(samples), covariates = ncol(input$C), df = projection$df,
+    samples = length(samples), covariates = ncol(design), df = length(samples) - ncol(design) - 2L,
+    entry_point = "marginalQTL", output_modes = c("in-memory", "Parquet"),
     precision = "float32", device = "cpu", block_variants = c(127L, 1024L),
     elapsed_first_scan_seconds = elapsed, max_absolute_error = errors,
     acceptance_limits = as.list(limits), max_tile_difference = tile_errors,
     input_manifest_sha256 = digest::digest(file = file.path(directory, "inputs.json"), algo = "sha256"),
     reference_sha256 = digest::digest(file = reference_file, algo = "sha256"),
-    sources_sha256 = lapply(setNames(c("torch_input.R", "torch_core.R"), c("torch_input.R", "torch_core.R")),
+    sources_sha256 = lapply(setNames(c("torch_input.R", "torch_core.R", "torch_scan.R", "bigQTL.R"), c("torch_input.R", "torch_core.R", "torch_scan.R", "bigQTL.R")),
                            function(name) digest::digest(file = file.path(root, "R", name), algo = "sha256")),
     session = capture.output(sessionInfo()), torch_version = as.character(packageVersion("torch"))
   )
