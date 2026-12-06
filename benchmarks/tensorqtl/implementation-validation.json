@@ -1,0 +1,25 @@
+{
+  "chunks": ["0", "1A", "1B"],
+  "platform": "Linux x86_64 CPU",
+  "R": "4.5.3",
+  "R_torch": "0.17.0",
+  "libtorch": "2.8.0 CPU",
+  "checks": {
+    "reference_fixture_replay": "byte-identical",
+    "adapter_focused_expectations": 46,
+    "kernel_focused_expectations": 110,
+    "package_test_local": "passed; optional FastQTL CLI test rerun separately with FASTQTL_BIN",
+    "existing_geuvadis_smoke_workflow": "passed, including FastQTL agreement and PLINK dosage checks",
+    "torch_geuvadis_nominal": "passed; see geuvadis-nominal-comparison.json",
+    "R_CMD_check": "0 errors, 2 warnings for unbuilt vignette outputs; tests run separately"
+  },
+  "commands": [
+    "Rscript -e 'testthat::test_local(\".\", reporter=\"summary\")'",
+    "FASTQTL_BIN=/path/to/pinned/fastQTL.static BGZIP=/path/to/bgzip TABIX=/path/to/tabix Rscript -e 'pkgload::load_all(\".\"); testthat::test_file(\"tests/testthat/test-fastqtl.R\", reporter=\"summary\")'",
+    "bash benchmarks/reproduce_validation.sh --work-dir /path/to/smoke --data-dir /path/to/geuvadis --profile smoke --skip-install",
+    "Rscript benchmarks/tensorqtl/compare_nominal.R /path/to/prepared /path/to/reference/nominal.tsv /path/to/new-report.json",
+    "R CMD build --no-build-vignettes --no-manual .",
+    "_R_CHECK_FORCE_SUGGESTS_=false R CMD check --no-manual --no-vignettes --no-tests bigQTL_0.0.0.9000.tar.gz"
+  ],
+  "scope": "Internal reader and nominal kernel. Public engine dispatch is chunk 1C. Accelerator and full cohort conditional validation are later milestones."
+}

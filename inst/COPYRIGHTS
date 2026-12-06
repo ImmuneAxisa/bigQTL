@@ -107,6 +107,19 @@ vendored PLINK routine or a linked PLINK library. The source reference is:
 https://github.com/chrchang/plink-ng/blob/66bc5af039e03c6a2df93ab518a5f59049125fd9/1.9/plink_assoc.c#L9080-L9116
 PLINK executables used in comparisons are downloaded and run separately.
 
+tensorQTL: R torch regression and allele statistics
+-------------------------------------------------
+Reference release: v1.0.10.
+Reference commit: 7891947d45f58ac941211538ae7d6e63caa9a9cb.
+Source: https://github.com/broadinstitute/tensorqtl
+Relevant files: tensorqtl/core.py and tensorqtl/cis.py.
+
+R/torch_core.R and R/torch_input.R contain source-informed adaptations of
+residualization, correlation-based regression and allele-statistic routines.
+The reference harness executes the upstream release to produce validation
+fixtures. The original BSD 3-Clause copyright, conditions and disclaimer
+are retained in licenses/tensorqtl-BSD-3-Clause.txt.
+
 Scope
 -----
 These notices document the native refactor's source/header provenance; they

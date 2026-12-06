@@ -1,0 +1,65 @@
+{
+  "source_commit": "7891947d45f58ac941211538ae7d6e63caa9a9cb",
+  "source_release": "v1.0.10",
+  "synthetic": {
+    "samples": 64,
+    "phenotypes": 2,
+    "variants": 8,
+    "permutations": 256,
+    "fixture_file_count": 19,
+    "second_generation_byte_identical": true,
+    "nominal_rows_per_precision": 16,
+    "independent_final_rows": 3,
+    "backward_replacement": {
+      "gene": "gene_1",
+      "marginal_lead": "variant_3",
+      "final_rank_1": "variant_2"
+    },
+    "qvalue_calibration": {
+      "R": "4.5.3",
+      "cutoff": 0.01,
+      "discoveries": 42,
+      "fdr": 0.05,
+      "lambda": "0.05;0.1;0.15;0.2;0.25;0.3;0.35;0.4;0.45;0.5;0.55;0.6;0.65;0.7;0.75;0.8;0.85;0.9;0.95",
+      "pi0": 0.799999999999631,
+      "qvalue_version": "2.42.0"
+    },
+    "manifest_sha256": "04c47cf4368e0863d43628f67586837cf9a261b0b75cf6d28629a0b1aeabccd5"
+  },
+  "geuvadis_smoke": {
+    "samples": 445,
+    "phenotypes": 8,
+    "variants": 9047,
+    "covariates": 26,
+    "nominal_pairs": 61550,
+    "permutations": 32,
+    "permutation_maxima": 256,
+    "mean_imputed_dosages": 0,
+    "result_directory": "/workspace/tensorqtl-geuvadis-reference",
+    "versions": {
+      "python": "3.12.14",
+      "numpy": "1.26.4",
+      "scipy": "1.14.1",
+      "pandas": "2.2.3",
+      "torch": "2.5.1+cpu"
+    }
+  },
+  "commands": [
+    "Rscript benchmarks/prepare_geuvadis.R /workspace/bigqtl-geuvadis",
+    "python benchmarks/tensorqtl/generate_reference.py --source /workspace/tensorqtl-reference-source --rscript /workspace/placehold_pl-r-env/bin/Rscript --output tests/testthat/fixtures/tensorqtl-v1.0.10",
+    "python benchmarks/tensorqtl/generate_reference.py --source /workspace/tensorqtl-reference-source --rscript /workspace/placehold_pl-r-env/bin/Rscript --output /workspace/tensorqtl-replay-final",
+    "diff -qr tests/testthat/fixtures/tensorqtl-v1.0.10 /workspace/tensorqtl-replay-final",
+    "python benchmarks/tensorqtl/generate_reference.py --source /workspace/tensorqtl-reference-source --prepared-dir /workspace/bigqtl-geuvadis/genes-8-window-1000000 --permutations 32 --output /workspace/tensorqtl-geuvadis-reference"
+  ],
+  "pending": [
+    "Full 301-feature cohort discovery and conditional validation belongs to the later calibration/conditioning milestones."
+  ],
+  "integration_comparison": {
+    "report": "geuvadis-nominal-comparison.json",
+    "command": "Rscript benchmarks/tensorqtl/compare_nominal.R /workspace/bigqtl-geuvadis/genes-8-window-1000000 /workspace/tensorqtl-geuvadis-reference /workspace/torch-geuvadis-comparison.json",
+    "passed": true,
+    "pairs": 61550,
+    "device": "cpu",
+    "dtype": "float32"
+  }
+}

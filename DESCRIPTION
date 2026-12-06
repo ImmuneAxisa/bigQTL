@@ -27,6 +27,7 @@ LinkingTo:
 SystemRequirements: C++17
 Suggests:
     testthat (>= 3.0.0),
+    torch,
     nlshrink,
     reticulate,
     knitr,

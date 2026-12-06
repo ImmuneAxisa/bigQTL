@@ -1,0 +1,62 @@
+{
+  "device": "cpu",
+  "diagnostic_input": "double diagnostic uses float32-imputed G converted to double",
+  "files": {
+    "alleles.tsv": "d4f0d7f8899635968faba71db3aaea794dd9c142933008e9b18ee35016a07324",
+    "covariates.tsv": "c2791ba7252dbdf9505f3faeaee7bc510c0c28b3880d61e11d804500d35d8972",
+    "fixed_permutations.tsv": "9dc5f1f6da9ed785a9bab440034a9fc36a279773516ca4d7119776660fd2ee9f",
+    "genotype.tsv": "15dfe9cfeadad0ec2024f1ef95a3952655429ec716ca762d3af1c6570963e2cc",
+    "imputed_genotype.tsv": "3b6e116a80c45b9314a45a002a2ea4d05048c66af7f0a3c98f0cb98d8f675394",
+    "independent.tsv": "db3b227cee91844d4e60fb27626042b5bd77bdc3adcfd756725c3da01bc54c06",
+    "independent_genotype.tsv": "30e30d7b62cbf0c6546ce0cd534110cc1248f49c07d849ef005d45409b024365",
+    "independent_input.tsv": "5e9e527073cf75d72a7c36f0ae52eefd28593976f5a8d8b5c1843b5896f8e821",
+    "independent_phenotype.tsv": "885676a05d16b8dc3a970eb4f393d7c088f459491633b48bd742a9d35852ec6a",
+    "independent_trace.tsv": "64a78c150696bcfa757ef5068451657298d52eb35bbe77b79fa5c7fd3067af27",
+    "nominal.tsv": "0ba4b094db830bd2846e83364d929d926b98b91090c4d5defd867f1f9d1f5206",
+    "nominal_double.tsv": "36145daebd50f84652c80e8ac6892f2ee88212970ecb0b6fe4133b242d76ec1c",
+    "nominal_no_covariates.tsv": "4d45117880510a17599880502ca9f99cb14a5bb5f53eb878191363adbc5a9905",
+    "permutation_maxima.tsv": "702f50ee4db6b3165f55d959e68b4338bcefd0fec63d588390d2051768606fe6",
+    "permutation_summary.tsv": "620e79f92be743461248748fcd87d12f963058807bbc3bc21593a2b5e2b6a569",
+    "phenotype.tsv": "ed94f9987b33c20ae66fe421f5407424e6f5eaa610b2f5607aa61190498c66e1",
+    "qvalue_input.tsv": "b4310c99a335317650c96f3e5519cbc8145a630fea59c64b610effef4d142793",
+    "qvalue_summary.tsv": "d80cb1280e5d2f6c7dc6a7b5796f57790e09a668c1fba853b8c4c59aec5da239",
+    "qvalues.tsv": "e1bf3e23e7197dd4ec6d12224bf9743e8c5ff59c565afa7cc62209b2aae3c1b3"
+  },
+  "independent_qvalues": "supplied qval=0.01 is recorded in independent_input.tsv",
+  "numpy": "1.26.4",
+  "pandas": "2.2.3",
+  "permutations": 256,
+  "phenotypes": 2,
+  "precision": "float32 with float64 diagnostic",
+  "python": "3.12.14",
+  "qvalue_calibration": {
+    "R": "4.5.3",
+    "cutoff": 0.01,
+    "discoveries": 42,
+    "fdr": 0.05,
+    "lambda": "0.05;0.1;0.15;0.2;0.25;0.3;0.35;0.4;0.45;0.5;0.55;0.6;0.65;0.7;0.75;0.8;0.85;0.9;0.95",
+    "pi0": 0.799999999999631,
+    "qvalue_version": "2.42.0"
+  },
+  "samples": 64,
+  "scipy": "1.14.1",
+  "seed": 1731,
+  "source_commit": "7891947d45f58ac941211538ae7d6e63caa9a9cb",
+  "source_hashes": {
+    "cis.py": "bfd58a1791e4159ea2155d322a582b8b71a7b4286a56b00bea6abacee17df6dc",
+    "core.py": "a8b18dfcb4608eeb2224f6ce3f18c72c95ee2e8cd9b4b6aefab796b6eb8f7108",
+    "genotypeio.py": "c6d8bc6804aff656209f5d55f7c68f7eb46fabc09067c1776b36134527ed8c9b",
+    "post.py": "1f40cdf4e5d21128d08b051bb7455d5ffbda9c0ede1ce748c84ca4439b3c0df3"
+  },
+  "tag_object": "85fbf69c24f80c5fb77f65265d067aa3c84e9e52",
+  "tensorqtl_release": "v1.0.10",
+  "threads": 1,
+  "tolerances": {
+    "correlation_atol": 2e-06,
+    "effect_atol": 2e-06,
+    "effect_rtol": 2e-05,
+    "log_pvalue_atol": 0.0002
+  },
+  "torch": "2.5.1+cpu",
+  "variants": 8
+}
