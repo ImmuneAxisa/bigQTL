@@ -1,0 +1,232 @@
+---
+title: "Response QTLs, conditioning, and interactions with paired covariates"
+output:
+  rmarkdown::html_document:
+    toc: true
+params:
+  run_examples: false
+  device: "cpu"
+vignette: >
+  %\VignetteIndexEntry{Response QTLs, conditioning, and interactions with paired covariates}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+if (!exists("params", inherits = FALSE)) {
+  params <- list(run_examples = FALSE, device = "cpu")
+}
+knitr::opts_chunk$set(eval = isTRUE(params$run_examples))
+```
+
+A paired covariate lets each phenotype have its own adjustment vector.
+For a response QTL analysis, the outcome can be post-treatment expression
+and the paired covariate can be the same gene's baseline expression in the
+same individuals. This vignette fits that model, maps independent signals,
+and shows how to test SNP-by-exposure interactions under paired adjustment.
+
+Run the chunks interactively with bigQTL, R torch and its runtime installed.
+Install Bioconductor's `qvalue` for the discovery example. To render the
+examples, set `run_examples = TRUE`. The default render displays the code
+and needs no torch runtime.
+
+```r
+rmarkdown::render("vignettes/torch-paired-cis-qtl.Rmd",
+                  params = list(run_examples = TRUE, device = "cpu"))
+```
+
+The example accepts `device = "cuda:0"` or `"mps"` on supported hardware.
+Use the same resolved device for paired discovery and its conditional
+rescans. For stock tensorQTL comparisons, see the
+[nominal and interaction benchmark](torch-cis-fidelity.html) and the
+[discovery benchmark](torch-discovery-fidelity.html).
+
+## Prepare the response and baseline objects
+
+The simulation has six SNPs, three genes and 120 matched samples. Gene A has
+two independent additive effects. Gene B has two SNP-by-exposure effects.
+Baseline is available for genes A and B. Gene C uses only the shared design.
+
+```{r inputs}
+library(bigQTL)
+torch::torch_set_num_threads(1L)
+
+set.seed(612)
+n <- 120L
+ids <- sprintf("sample_%03d", seq_len(n))
+genes <- c("gene_A", "gene_B", "gene_C")
+snps <- paste0("rs", seq_len(6L))
+dosage <- matrix(rbinom(n * length(snps), 2L, 0.35), nrow = n,
+                 dimnames = list(ids, snps))
+shared <- matrix(rnorm(n), ncol = 1L, dimnames = list(ids, "batch_score"))
+exposure <- cbind(stimulation = rnorm(n), treatment = rbinom(n, 1L, 0.5))
+rownames(exposure) <- ids
+
+baseline <- cbind(gene_A = 0.6 * dosage[, "rs1"] + rnorm(n),
+                  gene_B = -0.5 * dosage[, "rs4"] + rnorm(n))
+rownames(baseline) <- ids
+post <- cbind(
+  gene_A = 1.8 * dosage[, "rs1"] + 1.4 * dosage[, "rs2"] +
+    1.3 * baseline[, "gene_A"] + 0.4 * shared[, "batch_score"] + rnorm(n, sd = 0.7),
+  gene_B = baseline[, "gene_B"] + 1.5 * dosage[, "rs4"] * exposure[, "stimulation"] +
+    dosage[, "rs5"] * exposure[, "treatment"] + rnorm(n, sd = 0.7),
+  gene_C = 0.7 * dosage[, "rs6"] + rnorm(n)
+)
+rownames(post) <- ids
+
+bigsnp <- list(genotypes = bigstatsr::as_FBM(dosage),
+              fam = data.frame(sample.ID = ids),
+              map = data.frame(marker.ID = snps, chromosome = "1",
+                               physical.pos = seq(100L, 150L, by = 10L)))
+coords <- data.frame(pheno_name = genes, chromosome = "1", start = 100L, end = 150L)
+response <- bigPheno(post)
+paired <- bigPheno(baseline[rev(ids), c("gene_B", "gene_A"), drop = FALSE])
+```
+
+In a real analysis, use your existing `bigSNP` and construct both
+`bigPheno` objects with actual sample and phenotype IDs. bigQTL matches
+the baseline object by ID even though its rows and columns are reversed
+here. Every aligned sample needs a finite value for each supplied baseline
+column. Each column must have a unique phenotype ID. A phenotype without a
+paired column uses the shared design.
+
+## Scan response QTLs
+
+The coefficient for each SNP estimates its association with post-treatment
+expression at a fixed baseline. The example uses expression on its supplied
+scale by setting `do_rint = FALSE`.
+
+```{r marginal}
+nominal <- marginalQTL(
+  response, bigsnp, coords, shared, engine = "torch", cis_window = 0,
+  do_rint = FALSE, min_snps = 1L, output_dir = NULL,
+  torch_args = list(paired_covariates = paired, device = params$device)
+)
+
+knitr::kable(nominal$lead[c("pheno", "snp", "beta", "pvalue")], digits = 5)
+knitr::kable(data.frame(phenotype = names(nominal$metadata$df),
+                        df = unname(nominal$metadata$df)))
+```
+
+Gene C has one more residual degree of freedom because its design has no
+paired baseline column.
+
+## Discover independent signals and reuse discovery
+
+Pass the same paired object to permutation discovery and independent
+mapping. The phenotype-specific baseline remains in the model in discovery,
+in each forward scan, and in every backward all-but-one scan. Forward and
+backward scans add the relevant selected dosages to that design.
+
+Start with discovery on all three genes, then condition on gene A using
+the saved discovery. The subset inherits the cutoff from the full
+discovery family. `lambda = 0` keeps calibration deterministic for this small
+illustration. For a real discovery family, leave `lambda` unspecified to
+use the usual Storey estimate and choose a permutation count appropriate
+for the analysis.
+
+```{r discovery}
+discovery_path <- tempfile("paired-discovery-")
+conditional_path <- tempfile("paired-independent-")
+settings <- list(paired_covariates = paired, device = params$device,
+                 n_perm = 128L, seed = 41L, lambda = 0)
+
+discovery <- run_conditional_qtl(
+  response, bigsnp, coords, shared, engine = "torch", cis_window = 0,
+  output_dir = discovery_path,
+  torch_args = c(settings, list(mode = "permutation", return_nominal = FALSE))
+)
+saved <- readRDS(file.path(discovery_path, "torch", "discovery.rds"))
+
+conditional <- run_conditional_qtl(
+  response, bigsnp, coords, shared, engine = "torch", cis_window = 0,
+  output_dir = conditional_path,
+  torch_args = c(settings, list(mode = "independent", discovery = saved, subset = "gene_A"))
+)
+stopifnot(isTRUE(conditional$metadata$reused_discovery),
+          setequal(conditional$independent$snp, c("rs1", "rs2")))
+
+knitr::kable(conditional$independent[c("pheno", "rank", "forward_snp", "snp",
+                                      "conditioning_snps", "selection_pvalue", "cutoff")])
+```
+
+To reuse discovery, keep the same FBMs and model settings, including the
+paired adjustment and the original family of phenotypes. The paired FBM
+contents are checked when the cutoff is reused. Keep the genotype and
+response FBMs unchanged between discovery and the conditional run.
+
+```{r parquet}
+paths <- c(marginal = conditional$marginal_dir, stepwise = conditional$stepwise_dir,
+           allbutone = conditional$allbutone_dir)
+knitr::kable(data.frame(table = names(paths), directory = basename(paths),
+                         exists = dir.exists(paths)))
+knitr::kable(conditional$trace[c("pheno", "analysis", "step", "snp", "conditioning_snps",
+                                "decision")])
+```
+
+The on-disk tables store unconditioned results under `torch/marginal`,
+forward conditional scans under `torch/stepwise`, and backward scans under
+`torch/allbutone`. The `independent` table is the compact set of retained
+signals. The trace also records rejected fits. With `return_nominal = TRUE`,
+reused discovery regenerates the observed marginal rows and uses the
+saved permutation results and cutoff. Use `return_nominal = FALSE` for a
+summary-only run.
+
+## Use a gene-specific cutoff
+
+A manual cutoff is useful when loci were chosen in advance. Here gene A
+uses an empirical permutation p-value cutoff of 0.02. With 128
+permutations, the smallest attainable p-value is `1 / 129`. Set
+`selection_p = "beta"` or `"nominal"` to apply thresholds on those
+scales. Each threshold is used at the marginal, forward and backward
+stages for its gene.
+
+```{r manual}
+manual <- run_conditional_qtl(
+  response, bigsnp, coords, shared, engine = "torch", cis_window = 0,
+  output_dir = NULL,
+  torch_args = c(settings, list(
+    mode = "independent", selection_p = "empirical", return_nominal = FALSE,
+    gene_thresholds = data.frame(pheno_name = "gene_A", threshold = 0.02)
+  ))
+)
+knitr::kable(manual$independent[c("pheno", "snp", "rank", "selection_pvalue",
+                                 "cutoff", "cutoff_source")])
+```
+
+## Test interactions with paired adjustment
+
+Supply exposures as a sample-named vector or as a matrix with sample row
+names and unique exposure column names. The model includes every exposure
+main effect and its SNP-by-exposure product. Supply the exposure columns
+through `torch_args$exposure` so they enter the joint model once.
+
+This example also adjusts for a preselected additive SNP in gene B's design.
+The paired baseline remains gene B's baseline expression.
+
+```{r interaction}
+gene_b <- coords[coords$pheno_name == "gene_B", ]
+design_b <- cbind(shared, known_additive = dosage[, "rs6"])
+interaction <- marginalQTL(
+  response, bigsnp, gene_b, design_b, engine = "torch", cis_window = 0,
+  output_dir = tempfile("paired-interaction-"),
+  torch_args = list(mode = "interaction", exposure = exposure,
+                    paired_covariates = paired, device = params$device)
+)
+
+terms <- as.data.frame(interaction$interaction)
+knitr::kable(terms[terms$snp == "rs4", c("snp", "term", "exposure", "beta", "se", "pvalue")],
+             digits = 5)
+knitr::kable(interaction$lead[c("pheno", "snp", "exposure", "t_stat", "pvalue")])
+```
+
+The single interaction table contains the SNP main effect, both exposure
+main effects and both SNP-by-exposure effects. The lead row identifies the
+largest absolute interaction t statistic. Adjusting for the preselected SNP
+in `design_b` controls its additive effect. A design that also contains the
+preselected dosage-by-exposure product adjusts for the known interaction.
+In that setup, exclude the preselected SNP and its exact dosage proxies
+from the candidate set. Their interaction terms are already in the
+covariate span, and the current interaction scan can report numerically
+unstable estimates for these terms. Automatic independent mapping
+implements additive signal selection.

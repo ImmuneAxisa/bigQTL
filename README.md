@@ -261,6 +261,10 @@ preprocessing arguments take precedence.
 
 ### Phenotype-specific adjustment
 
+The [paired response QTL vignette](vignettes/torch-paired-cis-qtl.Rmd)
+walks through baseline adjustment, saved discovery, independent signals,
+gene-specific cutoffs, and joint interaction scans.
+
 Use `torch_args$paired_covariates` to add one adjustment vector per
 phenotype to the shared `design_base`. Wrap the matrix in `bigPheno()`,
 with sample IDs as row names and target phenotype IDs as column names.
