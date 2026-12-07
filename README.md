@@ -286,7 +286,19 @@ phenotypes. Nominal and interaction fits return a named
 fits record `df` in the lead table. For a paired model, a SNP fully
 explained by the covariates has unavailable association statistics and
 cannot become the lead. Interaction scans omit those SNPs from the term
-table. Paired adjustment is available in the three scan modes above.
+table.
+
+For independent mapping, supply the paired object to
+`run_conditional_qtl(engine = "torch", torch_args = list(mode = "independent",
+paired_covariates = paired))` along with the usual phenotype, genotype,
+coordinates and shared design arguments. For example, the phenotype can
+be post-treatment expression and the paired covariate can be the
+corresponding baseline expression for each gene. The baseline enters
+discovery, forward scans and all-but-one rescans. To reuse saved discovery,
+supply the same paired FBM and settings. Recompute any paired discovery
+saved before this release so its signature includes the paired FBM
+contents. This extends tensorQTL v1.0.10, whose independent mapper
+accepts a shared design only.
 
 ### Cis interactions
 

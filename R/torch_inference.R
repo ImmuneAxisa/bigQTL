@@ -60,7 +60,11 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
   # The original CPU-only release saved this exact list of model inputs.
   if (opt$device != "cpu") provenance$device <- opt$device
   if (length(input$paired$phenotypes)) {
-    provenance$paired <- list(backing(input$paired$fbm), input$paired$rows, input$paired$columns)
+    # Memory-mapped edits can leave file timestamps unchanged. Stream a
+    # fingerprint of the paired FBM before accepting a saved cutoff.
+    paired_backing <- backing(input$paired$fbm)
+    paired_hash <- digest::digest(file = paired_backing[[1L]], algo = "sha256")
+    provenance$paired <- list(paired_backing, input$paired$rows, input$paired$columns, paired_hash)
   }
   signature <- digest::digest(provenance, algo = "sha256")
   saved <- opt$discovery
@@ -85,6 +89,8 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
   scan <- function(i, conditioning_indices = integer(), analysis = "marginal", rank = 1L, marginal_rows_only = FALSE) {
     gene <- input$phenotype_ids[i]
     if (verbose) message("Torch ", analysis, " scan for ", gene, " (rank ", rank, ")")
+    # Keep the phenotype's paired adjustment in every model. Only the
+    # selected SNP dosages change between discovery and the rescans.
     C <- torchqtl_phenotype_design(input, i)
     if (length(conditioning_indices)) {
       # The current model needs all selected columns, but decoding and

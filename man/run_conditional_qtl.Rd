@@ -65,8 +65,8 @@ Abnormal events (e.g. sd=0, no cis-SNPs) are always emitted as warnings.}
 \item{torch_args}{Named options for R torch scans. Modes are nominal, permutation, independent and interaction.
 Set paired_covariates to a bigPheno with one numeric adjustment column per
 phenotype. Sample and phenotype IDs match the scan by name. Phenotypes
-without a paired column use the shared design. Supported in nominal,
-permutation and interaction modes.
+without a paired column use the shared design. In independent mode, each
+paired column is included in discovery and all conditional fits.
 Interaction mode requires exposure, a sample-named numeric vector or a matrix with
 sample row names and exposure column names. maf_threshold_interaction sets the
 single-exposure within-half MAF cutoff (default 0.05). device accepts cpu

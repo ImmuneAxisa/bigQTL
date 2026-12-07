@@ -77,7 +77,6 @@ test_that("paired bigPheno interaction and permutation use the augmented design"
     expect_identical(perm$lead$snp[i], colnames(x$G)[raw$lead])
   }
   expect_error(run(x$args, "independent", list(discovery = perm$discovery)), "incompatible")
-  expect_error(run(x$args, "independent", list(paired_covariates = x$object)), "paired_covariates")
 })
 
 test_that("paired covariate input diagnoses bad IDs and data", {
@@ -118,4 +117,63 @@ test_that("a paired lead dosage cannot be selected as its own conditional hit", 
   expect_identical(perm$lead$snp[perm$lead$pheno == "a"], "v2")
   int <- run("interaction", list(exposure = x$E, maf_threshold_interaction = 0))
   expect_identical(unique(int$interaction$snp[int$interaction$pheno == "a"]), "v2")
+})
+
+test_that("independent mapping retains a paired baseline in every conditional model", {
+  skip_if_not_installed("torch")
+  if (!torch::torch_is_installed()) skip("libtorch required")
+  x <- paired_qtl_fixture()
+  y <- x$y
+  y[, "a"] <- 3 * x$G[, "v1"] + 2 * x$G[, "v2"] + 3 * x$paired[, "a"] + sin(seq_len(nrow(y)))
+  x$args$bigpheno <- bigPheno(y)
+  settings <- list(mode = "independent", dtype = "float64", n_perm = 64L, seed = 891L,
+                   selection_p = "nominal", block_variants = 1L)
+  thresholds <- data.frame(pheno_name = c("b", "a"), threshold = 0.01)
+  run <- function(args, opts) do.call(run_conditional_qtl, c(args, list(
+    torch_args = c(settings, opts)
+  )))
+  fit <- run(x$args, list(gene_thresholds = thresholds, paired_covariates = x$object))
+  expect_identical(fit$metadata$paired_phenotypes, "a")
+  expect_equal(fit$lead$df, c(45, 44))
+  expect_setequal(fit$independent$snp[fit$independent$pheno == "a"], c("v1", "v2"))
+  expect_equal(sum(fit$trace$pheno == "a" & fit$trace$analysis == "allbutone"), 2L)
+  for (gene in thresholds$pheno_name) {
+    args <- x$args
+    args$pheno_coord <- args$pheno_coord[args$pheno_coord$pheno_name == gene, ]
+    if (gene %in% colnames(x$paired))
+      args$design_base <- cbind(args$design_base, baseline = x$paired[, gene])
+    reference <- run(args, list(gene_thresholds = thresholds[thresholds$pheno_name == gene, ]))
+    for (stage in c("lead", "trace", "independent", "marginal", "stepwise", "allbutone")) {
+      rows <- fit[[stage]]
+      expect_equal(rows[rows$pheno == gene, ], reference[[stage]], ignore_attr = "row.names")
+    }
+  }
+})
+
+test_that("independent mapping can reuse paired discovery only with the same model inputs", {
+  skip_if_not_installed("torch")
+  skip_if_not_installed("qvalue")
+  if (!torch::torch_is_installed()) skip("libtorch required")
+  x <- paired_qtl_fixture()
+  args <- x$args
+  opts <- list(paired_covariates = x$object, dtype = "float64", n_perm = 64L,
+               seed = 891L, lambda = 0, fdr = 1)
+  run <- function(options) do.call(run_conditional_qtl, c(args, list(torch_args = options)))
+  args$output_dir <- tempfile()
+  discovery <- run(c(opts, list(mode = "permutation", return_nominal = FALSE)))
+  saved <- readRDS(file.path(args$output_dir, "torch", "discovery.rds"))
+  args["output_dir"] <- list(NULL)
+  fresh <- run(c(opts, list(mode = "independent", subset = "a")))
+  reused <- run(c(opts, list(mode = "independent", subset = "a", discovery = saved)))
+  expect_true(reused$metadata$reused_discovery)
+  expect_true(reused$metadata$replayed_marginal)
+  expect_gt(nrow(reused$independent), 0L)
+  for (stage in c("lead", "trace", "independent", "marginal", "stepwise", "allbutone")) {
+    expect_identical(reused[[stage]], fresh[[stage]])
+  }
+  expect_identical(reused$lead, discovery$lead)
+  opts$paired_covariates$pheno[1L, 2L] <- opts$paired_covariates$pheno[1L, 2L] + 0.1
+  expect_error(run(c(opts, list(discovery = saved))), "Saved discovery is incompatible")
+  opts$paired_covariates <- bigPheno(x$paired + 0.1)
+  expect_error(run(c(opts, list(discovery = saved))), "Saved discovery is incompatible")
 })
