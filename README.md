@@ -197,8 +197,50 @@ fit$lead      # best tested variant and status per phenotype
 With an output directory, the torch engine streams chromosome and step
 partitions under `torch/stepwise` and writes `torch/lead.parquet`.
 `fit$metadata` records precision, sample order and residual degrees of freedom.
-`bigQTL(..., engine = "torch")` applies its usual PC preprocessing before the
-nominal scan. Set both PC counts to zero for a prepared covariate matrix.
+`bigQTL()` applies its usual PC preprocessing. Set both PC counts to zero
+for a prepared covariate matrix and use `do_conditioning = FALSE` for nominal mapping.
+
+For independent cis signals the torch engine runs a permutation scan, computes
+Storey q-values across the discovery family, and keeps the largest beta p-value
+among FDR-passing phenotypes as the shared conditional cutoff. Install the
+Bioconductor package `qvalue` for discovery. The default is 10,000 permutations.
+The example keeps compact per-fit results in memory.
+
+```r
+fit <- run_conditional_qtl(
+  bigpheno, bigsnp, pheno_coord, design_base, engine = "torch",
+  output_dir = NULL, torch_args = list(fdr = 0.05, return_nominal = FALSE)
+)
+fit$lead         # unconditioned winners, fitted tails, q-values and cutoff
+fit$trace        # forward and backward fits, including rejected winners
+fit$independent  # retained signals with the forward and final lead IDs
+```
+
+Set `torch_args = list(mode = "permutation")` to stop after discovery.
+For a subsequent subset, pass `discovery = fit$discovery` and
+`subset = c("gene_A", "gene_B")` inside `torch_args`, keeping the original
+FBMs, covariates, coordinates and discovery settings. A streamed run also saves
+this object as `torch/discovery.rds`. Reusing discovery skips marginal rescans.
+
+For loci selected beforehand, pass a table with one cutoff per gene.
+The marginal, forward and backward decisions all use that gene's cutoff.
+
+```r
+loci <- data.frame(pheno_name = c("gene_A", "gene_B"), threshold = c(0.01, 0.005))
+fit <- run_conditional_qtl(
+  bigpheno, bigsnp, pheno_coord, design_base, engine = "torch", output_dir = NULL,
+  torch_args = list(gene_thresholds = loci, selection_p = "beta",
+                    n_perm = 1000L, return_nominal = FALSE)
+)
+```
+
+Manual selection also supports `"empirical"` and `"nominal"`. Empirical p-values
+use the maximum squared correlation across the whole cis window and have minimum
+1/(1 + n_perm). Generated permutations are replayable under the R seed. Supply
+the same one-based sample-index permutations for matched Python comparisons.
+The independent and permutation procedures in `run_conditional_qtl()` default
+to the supplied phenotype scale and a minimum of one cis variant. Explicit
+preprocessing arguments take precedence.
 
 
 Coordinates use the same assembly and base numbering as the genotype map.

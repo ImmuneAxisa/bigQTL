@@ -28,6 +28,8 @@ SystemRequirements: C++17
 Suggests:
     testthat (>= 3.0.0),
     torch,
+    qvalue,
+    digest,
     nlshrink,
     reticulate,
     knitr,

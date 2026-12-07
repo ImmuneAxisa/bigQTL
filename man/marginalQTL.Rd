@@ -45,9 +45,17 @@ for a phenotype (default 20)}
 
 \item{verbose}{Logical; print per-phenotype progress messages (default FALSE)}
 
-\item{engine}{Choose native FastQTL, legacy R, or torch nominal scans.}
+\item{engine}{Choose native FastQTL, legacy R, or CPU torch scans.}
 
-\item{torch_args}{Named CPU nominal scan options: block_variants, block_bytes and dtype (float32 or float64).}
+\item{torch_args}{Named options for CPU torch scans. Modes are nominal, permutation and independent.
+Independent mapping uses a 0.05 discovery FDR and 10000 permutations by default.
+Set n_perm and seed, or supply fixed_permutations (one aligned one-based permutation
+per column). Set block_variants, block_bytes and perm_batch to control batching.
+dtype selects float32 or float64. fdr and lambda configure q-values. gene_thresholds
+takes a table of pheno_name and threshold on the selection_p scale (beta, empirical
+or nominal). subset limits conditioning after global discovery. discovery accepts a
+previous result's discovery object with the same input and settings. return_nominal
+controls emission of SNP-wise rows in permutation and independent modes.}
 
 \item{fastqtl_args}{Named arguments for \code{fastqtl_cis()} overriding inherited
 settings.}

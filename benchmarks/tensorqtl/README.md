@@ -79,3 +79,24 @@ lead summary. These generated workload outputs belong in the run directory.
 They include prepared-input hashes in the manifest. Choose `--genes 301` in the
 R preparation for the complete chr18 panel. The runtime parity tests consume
 the small saved TSVs and require no Python installation.
+
+## Whole-chromosome discovery and independent signals
+
+Prepare all 301 chr18 phenotypes and use the same fixed permutation orders for
+the pinned Python release and the public R workflow. These commands assume
+the Python reference environment described above is active and R has qvalue,
+torch and the CPU runtime installed.
+
+```sh
+Rscript benchmarks/prepare_geuvadis.R /tmp/bigqtl-geuvadis --genes 301
+python benchmarks/tensorqtl/generate_discovery_reference.py \
+  --source /tmp/tensorqtl-reference-source \
+  --prepared-dir /tmp/bigqtl-geuvadis/genes-301-window-1000000 \
+  --permutations 128 --output /tmp/reference-301
+Rscript benchmarks/tensorqtl/compare_discovery.R \
+  /tmp/bigqtl-geuvadis/genes-301-window-1000000 /tmp/reference-301 /tmp/comparison-301.json
+```
+
+The recorded CPU comparison is in `geuvadis-discovery-comparison-128.json`.
+Both implementations selected the same 212 genes and all 367 gene/rank/variant
+tuples. These results use 128 permutations per phenotype.

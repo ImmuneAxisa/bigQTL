@@ -52,16 +52,7 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
         y <- tile$Y
         if (do_rint) y[] <- rint(as.numeric(y))
       }
-      G <- tile$G
-      if (any(tile$missing_mask)) {
-        # Repeat upstream's sentinel-sum imputation in the inference dtype.
-        G[tile$missing_mask] <- -9
-        g <- torch::torch_tensor(G, dtype = projection$tensor_dtype)
-        count <- rowSums(tile$missing_mask)
-        b <- torch::torch_tensor(count, dtype = projection$tensor_dtype)
-        mu <- as.numeric(as.array((g$sum(dim = 2L) + 9 * b) / (ncol(G) - b)))
-        G[tile$missing_mask] <- mu[row(G)[tile$missing_mask]]
-      }
+      G <- torchqtl_impute_tile(tile, dtype)
       fit <- torchqtl_nominal(G, y, dtype = dtype, residualizer = projection)
       batch <- data.frame(pheno = gene, chromosome = chr, snp = rownames(G),
                           beta = as.numeric(fit$beta), se = as.numeric(fit$se),
@@ -100,4 +91,20 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
   list(stepwise = nominal, allbutone = NULL, stepwise_dir = stepwise_dir, allbutone_dir = NULL,
        lead = lead, metadata = list(engine = "torch", device = "cpu", dtype = dtype,
        do_rint = do_rint, min_snps = min_snps, sample_ids = input$sample_ids, df = projection$df))
+}
+
+# Preserve the inference dtype during the upstream sentinel-sum imputation.
+torchqtl_impute_tile <- function(tile, dtype) {
+  tensor_dtype <- if (dtype == "float32") torch::torch_float32() else torch::torch_float64()
+  G <- tile$G
+  if (any(tile$missing_mask)) {
+    # Repeat upstream's sentinel-sum imputation in the inference dtype.
+    G[tile$missing_mask] <- -9
+    g <- torch::torch_tensor(G, dtype = tensor_dtype)
+    count <- rowSums(tile$missing_mask)
+    b <- torch::torch_tensor(count, dtype = tensor_dtype)
+    mu <- as.numeric(as.array((g$sum(dim = 2L) + 9 * b) / (ncol(G) - b)))
+    G[tile$missing_mask] <- mu[row(G)[tile$missing_mask]]
+  }
+  G
 }

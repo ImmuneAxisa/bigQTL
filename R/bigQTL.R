@@ -25,9 +25,16 @@
 #' @param output_dir Directory for Parquet output (default "./qtl_results")
 #' @param verbose Logical; print per-phenotype progress messages (default FALSE).
 #'   Abnormal events (e.g. sd=0, no cis-SNPs) are always emitted as warnings.
-#' @param engine Choose native joint scans (default), legacy R, or torch nominal scans.
-#' @param torch_args Named torch nominal scan options: block_variants, block_bytes,
-#'   and dtype (float32 or float64). Torch runs on CPU.
+#' @param engine Choose native joint scans (default), legacy R, or CPU torch scans.
+#' @param torch_args Named options for CPU torch scans. Modes are nominal, permutation and independent.
+#'   Independent mapping uses a 0.05 discovery FDR and 10000 permutations by default.
+#'   Set n_perm and seed, or supply fixed_permutations (one aligned one-based permutation
+#'   per column). Set block_variants, block_bytes and perm_batch to control batching.
+#'   dtype selects float32 or float64. fdr and lambda configure q-values. gene_thresholds
+#'   takes a table of pheno_name and threshold on the selection_p scale (beta, empirical
+#'   or nominal). subset limits conditioning after global discovery. discovery accepts a
+#'   previous result's discovery object with the same input and settings. return_nominal
+#'   controls emission of SNP-wise rows in permutation and independent modes.
 #' @param fastqtl_args Named arguments for `fastqtl_cis()` overriding inherited
 #'   settings. Use `mode = "permutation"` to add initial permutation inference.
 #' @param permute_conditioning Run permutations during conditional fits too
@@ -58,12 +65,26 @@ run_conditional_qtl <- function(
 
   engine <- match.arg(engine)
   if (engine == "torch") {
-    if (missing(do_conditioning)) do_conditioning <- FALSE
-    if (missing(do_allbutone)) do_allbutone <- FALSE
-    if (do_conditioning || do_allbutone || permute_conditioning) {
-      stop("The torch engine currently supports nominal marginal scans only")
-    }
     if (length(fastqtl_args)) stop("Use torch_args with the torch engine")
+    default_mode <- if (do_conditioning) "independent" else "nominal"
+    mode <- if (is.null(torch_args$mode)) default_mode else
+      match.arg(torch_args$mode, c("nominal", "permutation", "independent"))
+    if ((!missing(do_allbutone) && do_allbutone || permute_conditioning) && mode != "independent")
+      stop("Conditional fits require independent mode")
+    if (!missing(do_conditioning) && do_conditioning && mode != "independent")
+      stop("do_conditioning requires independent mode")
+    torch_args$mode <- NULL
+    if (mode == "independent" && (!missing(pval_threshold) || !missing(max_steps)))
+      stop("For torch independent mapping use fdr or gene_thresholds in torch_args")
+    if (mode == "independent" && !missing(do_allbutone) && !do_allbutone && do_conditioning)
+      stop("Torch independent selection requires backward all-but-one rescans")
+    if (mode != "nominal") {
+      # Match the tensorQTL analysis defaults unless preprocessing was requested.
+      if (missing(do_rint)) do_rint <- FALSE
+      if (missing(min_snps)) min_snps <- 1L
+      return(torchqtl_inference(bigpheno, bigsnp, pheno_coord, design_base, cis_window,
+                                do_rint, min_snps, output_dir, verbose, mode, torch_args))
+    }
     return(torchqtl_scan(bigpheno, bigsnp, pheno_coord, design_base, cis_window,
                          do_rint, min_snps, output_dir, verbose, torch_args))
   }
@@ -290,9 +311,16 @@ bigQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
 #' @param ncores_phenos Cores for across-phenotype parallelisation (default 1)
 #' @param output_dir Directory for Parquet output (default "./qtl_results")
 #' @param verbose Logical; print per-phenotype progress messages (default FALSE)
-#' @param engine Choose native FastQTL, legacy R, or torch nominal scans.
-#' @param torch_args Named torch nominal scan options: block_variants, block_bytes,
-#'   and dtype (float32 or float64). Torch runs on CPU.
+#' @param engine Choose native FastQTL, legacy R, or CPU torch scans.
+#' @param torch_args Named options for CPU torch scans. Modes are nominal, permutation and independent.
+#'   Independent mapping uses a 0.05 discovery FDR and 10000 permutations by default.
+#'   Set n_perm and seed, or supply fixed_permutations (one aligned one-based permutation
+#'   per column). Set block_variants, block_bytes and perm_batch to control batching.
+#'   dtype selects float32 or float64. fdr and lambda configure q-values. gene_thresholds
+#'   takes a table of pheno_name and threshold on the selection_p scale (beta, empirical
+#'   or nominal). subset limits conditioning after global discovery. discovery accepts a
+#'   previous result's discovery object with the same input and settings. return_nominal
+#'   controls emission of SNP-wise rows in permutation and independent modes.
 #' @param fastqtl_args Named arguments for `fastqtl_cis()` overriding inherited
 #'   settings.
 #'

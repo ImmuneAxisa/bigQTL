@@ -171,7 +171,7 @@ test_that("public torch nominal scans agree across wrappers and Parquet output",
   expect_equal(memory$stepwise$beta[3], unname(coef(model)[2]), tolerance = 1e-5)
   args$output_dir <- tempfile()
   args$torch_args <- list(block_variants = 3L)
-  disk <- do.call(bigQTL, c(args, list(n_geno_pcs = 0, n_pheno_pcs = 0)))
+  disk <- do.call(bigQTL, c(args, list(n_geno_pcs = 0, n_pheno_pcs = 0, do_conditioning = FALSE)))
   actual <- as.data.frame(disk$stepwise)
   actual <- actual[match(memory$stepwise$snp, actual$snp), names(memory$stepwise)]
   rownames(actual) <- NULL
@@ -179,7 +179,7 @@ test_that("public torch nominal scans agree across wrappers and Parquet output",
   expect_equal(as.data.frame(arrow::read_parquet(file.path(args$output_dir, "torch", "lead.parquet"))),
                disk$lead)
   expect_error(do.call(marginalQTL, args), "not empty")
-  expect_error(do.call(run_conditional_qtl, c(args, list(do_conditioning = TRUE))), "nominal")
+  expect_error(do.call(run_conditional_qtl, c(args, list(do_allbutone = TRUE, do_conditioning = FALSE))), "independent")
   args["output_dir"] <- list(NULL)
   args$min_snps <- 10
   expect_identical(do.call(marginalQTL, args)$stepwise, fastqtl_nominal_template(FALSE, TRUE))
