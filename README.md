@@ -276,6 +276,14 @@ accelerator has a smaller scratch budget. The fit reports the effective byte lim
 in `metadata$effective_block_bytes`. For larger jobs, supply an output
 directory to stream SNP results to Parquet.
 
+Run the GPU fidelity vignettes from a checkout to compare stock tensorQTL
+v1.0.10 with bigQTL on GEUVADIS. The first covers nominal and interaction
+scans. The second covers permutation discovery, independent signals,
+saved discovery and gene-specific thresholds.
+
+- [Nominal and interaction GPU fidelity](vignettes/torch-cis-fidelity.Rmd)
+- [Discovery and independent signals GPU fidelity](vignettes/torch-discovery-fidelity.Rmd)
+
 Coordinates use the same assembly and base numbering as the genotype map.
 Each interval includes both endpoints and is extended on each side by
 `cis_window`. Construct TSS points or strand-dependent intervals beforehand.

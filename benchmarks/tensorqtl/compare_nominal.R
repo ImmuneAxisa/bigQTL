@@ -2,12 +2,13 @@
 # Exercise the public marginal workflow against the pinned Python release.
 main <- function() {
   args <- commandArgs(trailingOnly = TRUE)
-  if (length(args) != 3L) {
-    stop("Usage: Rscript benchmarks/tensorqtl/compare_nominal.R <prepared directory> <reference nominal.tsv> <new report.json>")
+  if (!length(args) %in% 3:4) {
+    stop("Usage: Rscript benchmarks/tensorqtl/compare_nominal.R <prepared directory> <reference nominal.tsv> <new report.json> [cpu|cuda[:N]|mps]")
   }
   script <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE))
   root <- normalizePath(file.path(dirname(script), "../.."), mustWork = TRUE)
   pkgload::load_all(root, quiet = TRUE)
+  device <- torchqtl_device(if (length(args) == 4L) args[4L] else "cpu")
   if (file.exists(args[3L])) stop("Report already exists: ", args[3L])
   directory <- normalizePath(args[1L], mustWork = TRUE)
   reference_file <- normalizePath(args[2L], mustWork = TRUE)
@@ -40,7 +41,7 @@ main <- function() {
   scan <- function(block_variants, output_dir = NULL) {
     fit <- marginalQTL(bigpheno, bigsnp, coords, design, cis_window = manifest$cis_window,
                        do_rint = FALSE, min_snps = 1L, output_dir = output_dir, engine = "torch",
-                       torch_args = list(block_variants = block_variants))
+                       torch_args = list(block_variants = block_variants, device = device))
     rows <- as.data.frame(fit$stepwise)
     df <- fit$metadata$df
     data.frame(variant_id = rows$snp, phenotype_id = rows$pheno,
@@ -50,7 +51,7 @@ main <- function() {
   elapsed <- system.time(actual <- scan(127L))[["elapsed"]]
   parquet_dir <- tempfile("torch-nominal-")
   on.exit(unlink(parquet_dir, recursive = TRUE), add = TRUE)
-  alternate <- scan(1024L, parquet_dir)
+  parquet_seconds <- system.time(alternate <- scan(1024L, parquet_dir))[["elapsed"]]
   key <- function(x) paste(x$phenotype_id, x$variant_id, sep = "\t")
   stopifnot(!anyDuplicated(key(actual)), !anyDuplicated(key(alternate)),
             setequal(key(actual), key(alternate)))
@@ -58,6 +59,14 @@ main <- function() {
   expected <- read.delim(reference_file, check.names = FALSE)
   stopifnot(!anyDuplicated(key(expected)), setequal(key(actual), key(expected)))
   expected <- expected[match(key(actual), key(expected)), ]
+  native_seconds <- system.time(native <- marginalQTL(
+    bigpheno, bigsnp, coords, design, cis_window = manifest$cis_window,
+    do_rint = FALSE, min_snps = 1L, output_dir = NULL, engine = "fastqtl"
+  ))[["elapsed"]]
+  native_rows <- as.data.frame(native$stepwise)
+  names(native_rows)[match(c("pheno", "snp"), names(native_rows))] <- c("phenotype_id", "variant_id")
+  stopifnot(!anyDuplicated(key(native_rows)), setequal(key(actual), key(native_rows)))
+  native_rows <- native_rows[match(key(actual), key(native_rows)), ]
   columns <- c("cor", "beta", "se", "t_stat", "pvalue")
   for (name in columns) stopifnot(identical(is.na(actual[[name]]), is.na(expected[[name]])))
   max_error <- function(x, y) {
@@ -67,7 +76,20 @@ main <- function() {
   }
   errors <- setNames(lapply(columns, function(name) max_error(actual[[name]], expected[[name]])), columns)
   errors$neg_log10_p <- max_error(-log10(actual$pvalue), -log10(expected$pvalue))
+  worst <- lapply(c("cor", "beta", "se", "t_stat", "neg_log10_p"), function(name) {
+    observed <- if (name == "neg_log10_p") -log10(actual$pvalue) else actual[[name]]
+    reference <- if (name == "neg_log10_p") -log10(expected$pvalue) else expected[[name]]
+    finite <- which(is.finite(observed) & is.finite(reference))
+    if (!length(finite)) return(NULL)
+    i <- finite[which.max(abs(observed[finite] - reference[finite]))]
+    list(statistic = name, phenotype = actual$phenotype_id[i], variant = actual$variant_id[i],
+         observed = observed[i], reference = reference[i])
+  })
   tile_errors <- setNames(lapply(columns, function(name) max_error(actual[[name]], alternate[[name]])), columns)
+  native_fields <- c("beta", "se", "t_stat")
+  native_errors <- setNames(lapply(native_fields, function(name)
+    max_error(actual[[name]], native_rows[[name]])), native_fields)
+  native_errors$neg_log10_p <- max_error(-log10(actual$pvalue), -log10(native_rows$pvalue))
   # Fixed acceptance limits for CPU float32 regression on this engineering
   # comparison. Decisions at thresholds are validated in later chunks.
   limits <- c(cor = 1e-5, beta = 1e-4, se = 1e-4, t_stat = 1e-4, neg_log10_p = 1e-3)
@@ -77,8 +99,10 @@ main <- function() {
     passed = passed && tile_passed, pairs = nrow(actual), phenotypes = nrow(coords),
     samples = length(samples), covariates = ncol(design), df = length(samples) - ncol(design) - 2L,
     entry_point = "marginalQTL", output_modes = c("in-memory", "Parquet"),
-    precision = "float32", device = "cpu", block_variants = c(127L, 1024L),
-    elapsed_first_scan_seconds = elapsed, max_absolute_error = errors,
+    precision = "float32", device = device, block_variants = c(127L, 1024L),
+    elapsed_first_scan_seconds = elapsed, elapsed_parquet_scan_seconds = parquet_seconds,
+    native = list(elapsed_seconds = native_seconds, max_absolute_error = native_errors),
+    max_absolute_error = errors, worst_rows = worst,
     acceptance_limits = as.list(limits), max_tile_difference = tile_errors,
     input_manifest_sha256 = digest::digest(file = file.path(directory, "inputs.json"), algo = "sha256"),
     reference_sha256 = digest::digest(file = reference_file, algo = "sha256"),
@@ -88,6 +112,6 @@ main <- function() {
   )
   jsonlite::write_json(report, args[3L], auto_unbox = TRUE, pretty = TRUE, digits = 17)
   print(report[c("passed", "pairs", "max_absolute_error", "max_tile_difference")])
-  if (!report$passed) stop("CPU comparison failed; see report: ", args[3L])
+  if (!report$passed) stop("Nominal comparison failed; see report: ", args[3L])
 }
 main()

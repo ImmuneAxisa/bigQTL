@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import subprocess
 import sys
+from time import perf_counter
 
 import numpy as np
 import pandas as pd
@@ -68,42 +69,59 @@ def load_prepared(path):
             variants, coordinates, info)
 
 
-def nominal_tables(core, cis, g, y, cov, variants, genes, dtype):
-    gt = torch.tensor(g, dtype=dtype)
+def reference_device(requested):
+    if requested == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA is unavailable in the selected Python PyTorch environment")
+    return torch.device("cuda:0" if requested == "cuda" else "cpu")
+
+
+def device_metadata(device):
+    info = {"device": str(device), "torch": torch.__version__}
+    if device.type == "cuda":
+        info.update(cuda=torch.version.cuda, gpu=torch.cuda.get_device_name(device),
+                    peak_allocated_bytes=torch.cuda.max_memory_allocated(device),
+                    peak_reserved_bytes=torch.cuda.max_memory_reserved(device))
+    return info
+
+
+def nominal_tables(core, cis, g, y, cov, variants, genes, dtype, device="cpu"):
+    gt = torch.tensor(g, dtype=dtype, device=device)
     core.impute_mean(gt)
-    yt = torch.tensor(y, dtype=dtype)
-    residualizer = core.Residualizer(torch.tensor(cov, dtype=dtype)) if cov.shape[1] else None
+    yt = torch.tensor(y, dtype=dtype, device=device)
+    residualizer = core.Residualizer(torch.tensor(cov, dtype=dtype, device=device)) if cov.shape[1] else None
     r, gv, yv = core.calculate_corr(gt, yt, residualizer, return_var=True)
     df = residualizer.dof if residualizer else g.shape[1] - 2
     rows = []
+    r, gv, yv = (value.cpu().numpy() for value in (r, gv, yv))
     for p, gene in enumerate(genes):
-        t, beta, se, af, carriers, counts = cis.calculate_cis_nominal(gt, yt[p], residualizer)
-        probabilities = core.get_t_pval(t.numpy(), df)
+        result = cis.calculate_cis_nominal(gt, yt[p], residualizer)
+        t, beta, se, af, carriers, counts = (value.cpu().numpy() for value in result)
+        probabilities = core.get_t_pval(t, df)
         for v, variant in enumerate(variants):
             rows.append(dict(variant_id=variant, phenotype_id=gene,
                              cor=float(r[v, p]), beta=float(beta[v]), se=float(se[v]),
                              t_stat=float(t[v]), pvalue=float(probabilities[v]),
                              genotype_var=float(gv[v]), phenotype_var=float(yv[p]), df=df))
-    allele = pd.DataFrame(dict(variant_id=variants, af=af.numpy(),
-                              ma_samples=carriers.numpy(), ma_count=counts.numpy()))
-    return pd.DataFrame(rows), allele, gt.numpy()
+    allele = pd.DataFrame(dict(variant_id=variants, af=af, ma_samples=carriers, ma_count=counts))
+    return pd.DataFrame(rows), allele, gt.cpu().numpy()
 
 
-def permutation_tables(core, cis, g, y, cov, variants, genes, orders):
-    gt = torch.tensor(g, dtype=torch.float32)
+def permutation_tables(core, cis, g, y, cov, variants, genes, orders, device="cpu"):
+    gt = torch.tensor(g, dtype=torch.float32, device=device)
     core.impute_mean(gt)
-    residualizer = core.Residualizer(torch.tensor(cov)) if cov.shape[1] else None
+    residualizer = core.Residualizer(torch.tensor(cov, device=device)) if cov.shape[1] else None
     df = residualizer.dof if residualizer else g.shape[1] - 2
     maxima, summaries = [], []
     for p, gene in enumerate(genes):
         r, ratio, winner, null, _ = cis.calculate_cis_permutations(
-            gt, torch.tensor(y[p]), torch.tensor(orders), residualizer)
+            gt, torch.tensor(y[p], device=device), torch.tensor(orders, device=device), residualizer)
         observed = float(r * r)
         p_beta, a, b, effective_df, p_effective = core.calculate_beta_approx_pval(
-            null.numpy(), observed, df)
+            null.cpu().numpy(), observed, df)
+        null = null.cpu()
         maxima.extend(dict(phenotype_id=gene, permutation=j+1, r2_max=float(value))
                       for j, value in enumerate(null))
-        count = int((null.numpy() >= observed).sum())
+        count = int((null.cpu().numpy() >= observed).sum())
         summaries.append(dict(phenotype_id=gene, variant_id=variants[int(winner)],
                               cor=float(r), std_ratio=float(ratio), df=df,
                               exceedances=count, p_empirical=(count+1)/(len(orders)+1),
@@ -206,9 +224,13 @@ def main():
     parser.add_argument("--source", type=Path, required=True, help="Unmodified v1.0.10 Git checkout")
     parser.add_argument("--output", type=Path, required=True, help="New output directory")
     parser.add_argument("--prepared-dir", type=Path, help="Existing prepare_geuvadis.R output")
+    parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--permutations", type=int, default=256)
     parser.add_argument("--rscript", default="Rscript", help="Rscript with qvalue for the synthetic calibration fixture")
     args = parser.parse_args()
+    device = reference_device(args.device)
+    if device.type == "cuda" and not args.prepared_dir:
+        parser.error("CUDA generation requires --prepared-dir")
     if args.permutations < 2:
         parser.error("At least two permutations are needed for beta fitting")
     source = args.source.resolve()
@@ -256,6 +278,7 @@ def main():
         # Save complete nominal rows externally; compact gene-level permutation
         # results keep this useful as a reference without committing the full panel.
         nominal_rows, maxima_rows, summaries = [], [], []
+        nominal_seconds = permutation_seconds = 0.0
         for p, gene in enumerate(genes):
             coord = coordinates.loc[gene]
             mask = ((positions["chromosome"] == coord["chromosome"])
@@ -263,8 +286,12 @@ def main():
                     & (positions["physical.pos"] <= coord["end"]+preparation["cis_window"]))
             selected = positions.index[mask].to_numpy()
             ids = [variants[v] for v in selected]
-            nominal, _, _ = nominal_tables(core, cis, g[selected], y[p:p+1], cov, ids, [gene], torch.float32)
-            maxima, summary = permutation_tables(core, cis, g[selected], y[p:p+1], cov, ids, [gene], orders)
+            start = perf_counter()
+            nominal, _, _ = nominal_tables(core, cis, g[selected], y[p:p+1], cov, ids, [gene], torch.float32, device)
+            nominal_seconds += perf_counter() - start
+            start = perf_counter()
+            maxima, summary = permutation_tables(core, cis, g[selected], y[p:p+1], cov, ids, [gene], orders, device)
+            permutation_seconds += perf_counter() - start
             nominal_rows.append(nominal)
             maxima_rows.append(maxima)
             summaries.append(summary)
@@ -275,7 +302,7 @@ def main():
                     source_hashes={name: sha256(source / "tensorqtl" / name)
                                    for name in ["core.py", "cis.py", "genotypeio.py", "post.py"]},
                     python=platform.python_version(), numpy=np.__version__, scipy=scipy.__version__,
-                    pandas=pd.__version__, torch=torch.__version__, device="cpu", threads=1,
+                    pandas=pd.__version__, torch=torch.__version__, device=str(device), runtime=device_metadata(device), threads=1,
                     seed=SEED, permutations=args.permutations, samples=len(samples),
                     phenotypes=len(genes), variants=len(variants), precision="float32 with float64 diagnostic",
                     diagnostic_input="double diagnostic uses float32-imputed G converted to double",
@@ -285,6 +312,8 @@ def main():
                                     log_pvalue_atol=2e-4),
                     files={p.name: sha256(p) for p in sorted(args.output.iterdir()) if p.is_file()})
     if args.prepared_dir:
+        manifest["nominal_seconds"] = nominal_seconds
+        manifest["permutation_seconds"] = permutation_seconds
         manifest["preparation"] = preparation
         manifest["prepared_hashes"] = {p.name: sha256(p) for p in sorted(args.prepared_dir.iterdir())
                                        if p.is_file() and p.suffix in [".tsv", ".f32", ".json"]}

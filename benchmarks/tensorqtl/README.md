@@ -190,3 +190,23 @@ run above, the report includes wall time, effective tile width, retry count
 and host operations. Capture process RSS and device memory separately using the
 target platform's profiler. CUDA and Apple MPS execution and the 64 GB target
 remain pending real-hardware verification.
+
+## Interactive GPU fidelity
+
+The [nominal and interaction vignette](../../vignettes/torch-cis-fidelity.Rmd)
+runs the eight-phenotype panel. The
+[discovery and independent signals vignette](../../vignettes/torch-discovery-fidelity.Rmd)
+uses the 301-phenotype discovery family and shows how to reuse discovery or
+apply gene-specific cutoffs. Open an Rmd and run the chunks in order, or call
+`rmarkdown::render()` with `params = list(run_benchmarks = TRUE, ...)`.
+Use absolute paths for the checkout, input panel, stock source and report
+directory when rendering. Each live run creates a fresh report directory.
+
+All stock generators accept `--device cpu` or `--device cuda`. The R
+comparators accept a fourth positional argument selecting `cpu`, `cuda:N`
+or `mps`. For matched NVIDIA devices, expose one GPU to both runtimes with
+`CUDA_VISIBLE_DEVICES` and use R's `cuda:0`. For Apple Silicon, compare R
+`mps` with the stock CPU reference. Benchmarks report the actual devices.
+The benchmark defaults maintain the pinned v1.0.10 method. Grouped phenotypes,
+trans mapping, tensorQTL file formats and interaction-specific independent
+discovery are outside the port's current scope.

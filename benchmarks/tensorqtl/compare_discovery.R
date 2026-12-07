@@ -1,12 +1,13 @@
 #!/usr/bin/env Rscript
-# Compare public CPU discovery and conditional calls with a pinned Python run.
+# Compare public discovery and conditional calls with a pinned Python run.
 main <- function() {
   args <- commandArgs(trailingOnly = TRUE)
-  if (length(args) != 3L) {
-    stop("Usage: compare_discovery.R <prepared directory> <reference directory> <new report.json>")
+  if (!length(args) %in% 3:4) {
+    stop("Usage: compare_discovery.R <prepared directory> <reference directory> <new report.json> [cpu|cuda[:N]|mps]")
   }
   file <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE))
   pkgload::load_all(normalizePath(file.path(dirname(file), "../..")), quiet = TRUE)
+  device <- torchqtl_device(if (length(args) == 4L) args[4L] else "cpu")
   if (file.exists(args[3L])) stop("Report already exists")
   tab <- function(path) read.delim(path, check.names = FALSE, stringsAsFactors = FALSE)
   input <- function(name) tab(file.path(args[1L], paste0(name, ".tsv")))
@@ -39,23 +40,31 @@ main <- function() {
   orders <- as.matrix(fixed[-1])
   torch::torch_set_num_threads(1L)
   # Validate the null itself on the first eight genes before beta fitting.
-  input_map <- torchqtl_prepare_input(bigpheno, bigsnp, coords, design)
+  prep <- jsonlite::read_json(file.path(args[1L], "inputs.json"))
+  info <- jsonlite::read_json(file.path(args[2L], "manifest.json"), simplifyVector = TRUE)
+  stopifnot(identical(info$prepared_manifest_sha256,
+                      digest::digest(file = file.path(args[1L], "inputs.json"), algo = "sha256")))
+  input_map <- torchqtl_prepare_input(bigpheno, bigsnp, coords, design, prep$cis_window)
   source <- torchqtl_orders(length(ids), ncol(orders), fixed_permutations = orders)
   maxima <- ref("maxima")
   smoke <- seq_len(min(8L, nrow(coords)))
   null_errors <- vapply(smoke, function(i) {
     fit <- torchqtl_perm_scan(input_map, i, orders = source, block_variants = 2048L,
-                              perm_batch = 128L, block_bytes = 256 * 1024^2)
+                              perm_batch = 128L, block_bytes = 256 * 1024^2, device = device)
     reference <- unlist(maxima[match(coords$pheno_name[i], maxima$phenotype_id), -1], use.names = FALSE)
     max(abs(fit$maxima - reference))
   }, numeric(1L))
-  elapsed <- system.time(out <- run_conditional_qtl(
-    bigpheno, bigsnp, coords, design, engine = "torch", do_conditioning = TRUE,
-    do_rint = FALSE, min_snps = 1L, output_dir = NULL,
-    torch_args = list(n_perm = ncol(orders), fixed_permutations = orders,
-                      return_nominal = FALSE, perm_batch = 128L, block_variants = 2048L, block_bytes = 256 * 1024^2)
-  ))[["elapsed"]]
-  info <- jsonlite::read_json(file.path(args[2L], "manifest.json"), simplifyVector = TRUE)
+  options <- list(n_perm = ncol(orders), fixed_permutations = orders, device = device,
+                  return_nominal = FALSE, perm_batch = 128L, block_variants = 2048L,
+                  block_bytes = 256 * 1024^2)
+  scan <- function(options) run_conditional_qtl(
+    bigpheno, bigsnp, coords, design, engine = "torch", cis_window = prep$cis_window,
+    do_rint = FALSE, min_snps = 1L, output_dir = NULL, torch_args = options
+  )
+  discovery_seconds <- system.time(discovery <- scan(c(options, list(mode = "permutation"))))[["elapsed"]]
+  independent_seconds <- system.time(out <- scan(c(options, list(
+    mode = "independent", discovery = discovery$discovery
+  ))))[["elapsed"]]
   d <- out$lead
   m <- ref("marginal")
   q <- ref("qvalues")
@@ -89,7 +98,18 @@ main <- function() {
     if (!all(is.finite(x)) || !all(is.finite(y))) return(Inf)
     max(abs(x - y))
   }
-  summary <- list(reference = info, elapsed_seconds = elapsed,
+  worst <- function(observed, reference) {
+    finite <- which(is.finite(observed) & is.finite(reference))
+    if (!length(finite)) return(NULL)
+    i <- finite[which.max(abs(observed[finite] - reference[finite]))]
+    list(phenotype = d$pheno[i], observed_snp = d$snp[i], reference_snp = m$variant_id[i],
+         observed = observed[i], reference = reference[i])
+  }
+  summary <- list(reference = info, device = device, session = capture.output(sessionInfo()),
+                  elapsed_seconds = discovery_seconds + independent_seconds,
+                  discovery_seconds = discovery_seconds, independent_seconds = independent_seconds,
+                  discovery_tiles = discovery$metadata[c("block_variants", "perm_batch", "memory_retries")],
+                  independent_tiles = out$metadata[c("block_variants", "perm_batch", "memory_retries")],
                   smoke_maxima_compared = length(smoke) * ncol(orders),
                   smoke_max_absolute_r2_error = max(null_errors),
                   R = as.character(getRversion()), torch = as.character(packageVersion("torch")),
@@ -99,6 +119,9 @@ main <- function() {
                   max_absolute_qvalue = error(d$qvalue, q$qval),
                   max_absolute_empirical = error(d$p_empirical, m$pval_perm),
                   max_absolute_nominal_log10p = error(log10(d$pvalue), log10(m$pval_nominal)),
+                  worst_beta_log10p = worst(log10(d$p_beta), log10(m$pval_beta)),
+                  worst_qvalue = worst(d$qvalue, q$qval),
+                  worst_empirical = worst(d$p_empirical, m$pval_perm),
                   marginal_lead_disagreements = discrepancy(m$phenotype_id, rep(1L, nrow(m)), d$snp, m$variant_id),
                   independent_lead_disagreements = discrepancy(ranks$pheno, ranks$rank, ranks$snp,
                                                                ranks$variant_id),
@@ -107,11 +130,12 @@ main <- function() {
                   independent_calls_R = nrow(actual), independent_calls_python = nrow(expected),
                   calls_only_R = setdiff(actual_ids, expected_ids),
                   calls_only_python = setdiff(expected_ids, actual_ids))
+  summary$passed <- !length(summary$calls_only_R) && !length(summary$calls_only_python) &&
+    !length(summary$discoveries_only_R) && !length(summary$discoveries_only_python) &&
+    !nrow(summary$marginal_lead_disagreements) && max(null_errors) < 1e-5 &&
+    summary$max_absolute_beta_log10p < 1e-3
   jsonlite::write_json(summary, args[3L], auto_unbox = TRUE, pretty = TRUE, digits = 15)
   print(summary[setdiff(names(summary), "reference")])
-  stopifnot(!length(summary$calls_only_R), !length(summary$calls_only_python),
-            !length(summary$discoveries_only_R), !length(summary$discoveries_only_python),
-            !nrow(summary$marginal_lead_disagreements), max(null_errors) < 1e-5,
-            summary$max_absolute_beta_log10p < 1e-3)
+  if (!summary$passed) stop("Discovery comparison failed; see report: ", args[3L])
 }
 main()

@@ -3,13 +3,14 @@
 main <- function() {
   args <- commandArgs(trailingOnly = TRUE)
   if (!length(args) %in% 3:4) {
-    stop("Usage: compare_interaction.R <prepared directory> <reference directory> <new report.json> [cpu|cuda|mps]")
+    stop("Usage: compare_interaction.R <prepared directory> <reference directory> <new report.json> [cpu|cuda[:N]|mps]")
   }
-  device <- if (length(args) == 4L) match.arg(args[4], c("cpu", "cuda", "mps")) else "cpu"
+  device <- if (length(args) == 4L) args[4L] else "cpu"
   if (file.exists(args[3])) stop("Report already exists")
   script <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE))
   root <- normalizePath(file.path(dirname(script), "../.."))
   pkgload::load_all(root, quiet = TRUE)
+  device <- torchqtl_device(device)
   read_tab <- function(directory, name) read.delim(file.path(directory, paste0(name, ".tsv")),
                                                    check.names = FALSE, stringsAsFactors = FALSE)
   read_manifest <- function(...) jsonlite::read_json(file.path(...), simplifyVector = TRUE)
@@ -123,7 +124,9 @@ main <- function() {
   report <- list(passed = all(vapply(result, function(x) x$passed, logical(1))),
                  device = device, precision = "float32", samples = length(samples), entry_point = "marginalQTL",
                  source_commit = oracle$source_commit, reference_manifest_sha256 = sha(file.path(args[2], "manifest.json")),
-                 torch_reference = oracle$torch, torch_r = as.character(packageVersion("torch")),
+                 torch_reference = oracle$torch, reference_runtime = oracle$runtime,
+                 reference_regression_seconds = oracle$regression_seconds,
+                 session = capture.output(sessionInfo()), torch_r = as.character(packageVersion("torch")),
                  tolerances = policy, panels = result)
   jsonlite::write_json(report, args[3], auto_unbox = TRUE, pretty = TRUE, digits = 12)
   if (!report$passed) stop("Parity discrepancies recorded in ", args[3])

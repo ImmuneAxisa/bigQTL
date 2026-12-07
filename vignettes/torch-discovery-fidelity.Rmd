@@ -1,0 +1,138 @@
+---
+title: "Benchmark permutation discovery and independent cis signals on GPU"
+output:
+  rmarkdown::html_document:
+    toc: true
+    code_folding: show
+params:
+  run_benchmarks: false
+  run_locus_examples: false
+  repo: null
+  prepared: "geuvadis/genes-301-window-1000000"
+  tensorqtl_source: "tensorqtl"
+  python: "python3"
+  device: "cuda:0"
+  reference_device: "auto"
+  output: "torch-fidelity-results"
+  permutations: 128
+  profile_rss: false
+vignette: >
+  %\VignetteIndexEntry{Benchmark permutation discovery and independent cis signals on GPU}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+if (!exists("params", inherits = FALSE)) {
+  file <- "vignettes/torch-discovery-fidelity.Rmd"
+  if (!file.exists(file)) file <- basename(file)
+  params <- rmarkdown::yaml_front_matter(file)$params
+}
+knitr::opts_chunk$set(eval = isTRUE(params$run_benchmarks))
+```
+
+Use the [nominal and interaction vignette](torch-cis-fidelity.html) to set up
+R torch and the pinned tensorQTL v1.0.10 Python environment. Install
+Bioconductor's `qvalue` in the same R library used for this benchmark. Prepare
+the complete GEUVADIS chr18 phenotype family so Storey q-values use the same
+set of 301 phenotypes in both implementations. Small ad hoc subsets can
+leave too few upper-tail p-values for the stock q-value fit. Use the complete
+family for the fidelity gate.
+
+```sh
+Rscript benchmarks/prepare_geuvadis.R geuvadis --genes 301
+```
+
+For a chunk-by-chunk run, set the path and device fields in `params` after
+running setup. You can also render
+with `run_benchmarks = TRUE` and absolute paths. On NVIDIA, set
+`CUDA_VISIBLE_DEVICES` before starting R and use `device = "cuda:0"`. On Apple
+Silicon, `device = "mps"` runs bigQTL on MPS and compares it with stock
+tensorQTL on CPU. For a CPU smoke run set `device = "cpu"`.
+
+```{r configure}
+repo <- params$repo
+if (is.null(repo)) repo <- if (dir.exists("benchmarks/tensorqtl")) "." else ".."
+source(file.path(repo, "benchmarks", "tensorqtl", "interactive.R"))
+config <- fidelity_session(
+  repo, params$prepared, params$tensorqtl_source, params$python,
+  params$device, params$reference_device, params$output, params$profile_rss
+)
+config$output
+```
+
+## Compare discovery and independent signals
+
+The harness runs stock `map_cis()` and `map_independent()` and records the
+exact permutation orders and null maxima. The capture wrapper leaves the
+stock regression and selection code intact. Both sides use the same fixed
+orders, FDR of 0.05, and default Storey q-value settings. The R benchmark
+times permutation discovery and the forward and backward passes separately
+by passing the saved discovery into a second public call.
+
+```{r comparison}
+result <- fidelity_run(config, "discovery", permutations = params$permutations)
+result$status
+result$oracle[c("runtime", "discovery_seconds", "qvalue_seconds", "independent_seconds")]
+result$comparison[c("device", "discovery_seconds", "independent_seconds",
+                    "smoke_max_absolute_r2_error", "max_absolute_beta_log10p",
+                    "max_absolute_empirical", "max_absolute_qvalue",
+                    "python_cutoff", "R_cutoff", "independent_calls_R",
+                    "independent_calls_python", "discoveries_only_R",
+                    "discoveries_only_python", "calls_only_R", "calls_only_python")]
+result$comparison$marginal_lead_disagreements
+result$comparison$independent_lead_disagreements
+```
+
+The comparison checks the null for the first eight genes and checks discovery
+membership and independent `(phenotype, rank, variant)` calls across all
+301. A mismatch report preserves exact IDs and includes genotype
+\(r^2\) for pairs of competing leads. Compare timing and memory readings under
+the same visible GPU, panel, permutation count, and output mode.
+
+## Reuse a discovery scan for selected phenotypes
+
+Run the two example chunks interactively or enable `run_locus_examples`
+when knitting with live benchmarks. They make additional public calls in
+the same R session so the FBMs and discovery signature remain available. Select genes after fitting q-values on the whole panel.
+The chosen subset inherits the global beta-p cutoff.
+
+```{r saved-discovery, eval=isTRUE(params$run_benchmarks) && isTRUE(params$run_locus_examples)}
+pkgload::load_all(config$repo, quiet = TRUE)
+torch::torch_set_num_threads(1L)
+args <- fidelity_inputs(config)
+fixed <- read.delim(file.path(result$reference, "fixed_permutations.tsv"), check.names = FALSE)
+stopifnot(identical(fixed$sample_id, args$bigsnp$fam$sample.ID))
+options <- list(device = config$device, fixed_permutations = as.matrix(fixed[-1L]),
+                n_perm = ncol(fixed) - 1L, return_nominal = FALSE, block_bytes = 256 * 1024^2)
+scan <- function(opts) do.call(bigQTL::run_conditional_qtl, c(args, list(torch_args = opts)))
+discovery <- scan(c(options, list(mode = "permutation")))
+genes <- head(discovery$lead$pheno[discovery$lead$eligible], 5L)
+fields <- c("pheno", "rank", "forward_snp", "snp", "conditioning_snps",
+            "selection_pvalue", "cutoff", "cutoff_source")
+if (length(genes)) {
+  selected <- scan(c(options, list(mode = "independent", discovery = discovery$discovery,
+                                   subset = genes)))
+  knitr::kable(selected$independent[fields])
+}
+```
+
+## Try gene-specific cutoffs
+
+Edit the gene IDs and cutoffs for the analysis you want to run. The two
+example cutoffs below are on the empirical permutation-p scale. The smallest
+possible p-value is `1 / (n_perm + 1)`. You can also use `selection_p = "beta"`
+or `"nominal"` with thresholds chosen on the respective scale. Inspect
+`forward_snp` and `snp` to see when the backward scan selects a different SNP at
+the same rank.
+
+```{r manual-cutoffs, eval=isTRUE(params$run_benchmarks) && isTRUE(params$run_locus_examples)}
+loci <- data.frame(pheno_name = head(args$pheno_coord$pheno_name, 2L),
+                   threshold = c(0.05, 0.10))
+manual <- scan(c(options, list(mode = "independent", gene_thresholds = loci,
+                               selection_p = "empirical")))
+knitr::kable(manual$independent[fields])
+```
+
+Manual cutoffs are a bigQTL workflow. The stock comparison above uses the
+upstream global discovery rule.

@@ -1,0 +1,135 @@
+---
+title: "Benchmark nominal and interaction cis-QTL scans on GPU"
+output:
+  rmarkdown::html_document:
+    toc: true
+    code_folding: show
+params:
+  run_benchmarks: false
+  repo: null
+  prepared: "geuvadis/genes-8-window-1000000"
+  tensorqtl_source: "tensorqtl"
+  python: "python3"
+  device: "cuda:0"
+  reference_device: "auto"
+  output: "torch-fidelity-results"
+  profile_rss: false
+vignette: >
+  %\VignetteIndexEntry{Benchmark nominal and interaction cis-QTL scans on GPU}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+if (!exists("params", inherits = FALSE)) {
+  file <- "vignettes/torch-cis-fidelity.Rmd"
+  if (!file.exists(file)) file <- basename(file)
+  params <- rmarkdown::yaml_front_matter(file)$params
+}
+knitr::opts_chunk$set(eval = isTRUE(params$run_benchmarks))
+```
+
+Open this Rmd from a bigQTL checkout and run chunks in order, or knit it with
+`run_benchmarks = TRUE`. The default render displays code and runs offline.
+A live run writes logs and JSON reports into a new directory under `output`.
+
+## Prepare the reference and the panel
+
+Use the unmodified tensorQTL v1.0.10 tag. With a Python 3.11 environment,
+install the dependencies in `benchmarks/tensorqtl/requirements.txt`. On
+NVIDIA hardware, install the PyTorch 2.5.1 CUDA build for your driver. Point
+`python` at that environment's executable. Install R torch and its runtime
+for the device under test, and install `pkgload`, `digest` and `jsonlite` in
+the R library used for benchmarking.
+
+```sh
+git clone --branch v1.0.10 --depth 1 https://github.com/broadinstitute/tensorqtl.git tensorqtl
+Rscript benchmarks/prepare_geuvadis.R geuvadis --genes 8
+```
+
+For a chunk-by-chunk run, set the fields in `params` after running setup.
+Set `repo`, `prepared`, `tensorqtl_source` and `output` to absolute paths when
+knitting. For CUDA, `reference_device = "auto"` also runs tensorQTL on CUDA.
+To use the same physical GPU, set `CUDA_VISIBLE_DEVICES` before starting R
+and use `device = "cuda:0"`, which selects the first visible GPU in both
+processes. To compare bigQTL on Apple Silicon with stock tensorQTL, set
+`device = "mps"`. Stock v1.0.10 selects CUDA or CPU. This configuration runs
+the reference on CPU and exercises MPS in bigQTL. Set both devices to CPU for
+a smoke run.
+
+```{r configure}
+repo <- params$repo
+if (is.null(repo)) repo <- if (dir.exists("benchmarks/tensorqtl")) "." else ".."
+source(file.path(repo, "benchmarks", "tensorqtl", "interactive.R"))
+config <- fidelity_session(
+  repo, params$prepared, params$tensorqtl_source, params$python,
+  params$device, params$reference_device, params$output, params$profile_rss
+)
+config$output
+```
+
+## Nominal cis scans
+
+Both runs use ALT dosages, aligned samples, inclusive cis windows, float32
+arithmetic and the supplied phenotype scale. The reference invokes the stock
+regression kernel for each cis window. The R comparison joins every
+phenotype–variant pair and repeats the fit with a different tile width and
+Parquet output. It also reports the native bigQTL timing and numerical
+differences under the same nominal model.
+
+```{r nominal}
+nominal <- fidelity_run(config, "nominal", permutations = 32L)
+nominal$oracle[c("tensorqtl_release", "runtime", "nominal_seconds")]
+nominal$comparison[c("native", "passed", "device", "pairs", "max_absolute_error",
+                     "acceptance_limits", "max_tile_difference",
+                     "elapsed_first_scan_seconds", "elapsed_parquet_scan_seconds")]
+```
+
+## Genotype-by-exposure scans
+
+The panels test PC1, PC1 above its median, and PC1 and PC2 fitted jointly.
+Each model removes the exposure PCs from the covariate matrix. The comparison
+checks every signed effect, SE, t statistic, log-tail p-value, term label and
+degree of freedom, along with the lead SNP for each phenotype and panel.
+
+```{r interaction}
+interaction <- fidelity_run(config, "interaction")
+interaction$oracle[c("runtime", "regression_seconds")]
+panels <- interaction$comparison$panels
+for (panel in names(panels)) {
+  cat("\n", panel, "\n", sep = "")
+  print(panels[[panel]][c("passed", "term_rows", "leads_matched",
+                           "dosage_equivalent_leads", "lead_disagreements",
+                           "seconds", "block_variants", "host_operations")])
+}
+```
+
+```{r plot-interaction-errors, fig.width=7, fig.height=4}
+error_rates <- sapply(panels, function(panel) {
+  vapply(panel$errors, function(error) error$outside_tolerance / panel$term_rows, numeric(1L))
+})
+barplot(100 * error_rates, beside = TRUE, las = 1, col = hcl.colors(nrow(error_rates), "Dark 3"),
+        ylab = "Terms outside tolerance (%)", ylim = c(0, max(0.01, 100 * error_rates)),
+        legend.text = rownames(error_rates))
+```
+
+## Interpret the results
+
+A nonzero comparison status indicates a failed gate. Read the report for the
+worst SNP, term, and reference value. The interaction report counts exact lead
+matches and identifies different leads with identical dosages and effectively
+tied scores. Check the logged device and host operations when interpreting
+MPS results.
+
+Timing fields identify their scope. Python nominal time includes construction
+of per-window tables. Python interaction time covers each window from tensor
+transfer through result readback and excludes TSV writing. bigQTL nominal
+times cover public calls and result collection. Interaction times cover the
+public call with in-memory output. Run each configuration again in a fresh
+session to distinguish repeatable timings from startup effects.
+
+Set `profile_rss = TRUE` to append sampled process-tree peak RSS to the child
+logs on Linux. CUDA reference manifests include peak allocated and reserved
+PyTorch memory. For bigQTL CUDA device memory, profile the R subprocess with
+your NVIDIA profiler. For MPS, use an Instruments Metal System Trace for the
+R subprocess and record unified-memory pressure alongside the timing.
