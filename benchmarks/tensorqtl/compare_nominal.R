@@ -42,7 +42,7 @@ main <- function() {
     fit <- marginalQTL(bigpheno, bigsnp, coords, design, cis_window = manifest$cis_window,
                        do_rint = FALSE, min_snps = 1L, output_dir = output_dir, engine = "torch",
                        torch_args = list(block_variants = block_variants, device = device))
-    rows <- as.data.frame(fit$stepwise)
+    rows <- as.data.frame(fit$marginal)
     df <- fit$metadata$df
     data.frame(variant_id = rows$snp, phenotype_id = rows$pheno,
                cor = rows$t_stat / sqrt(df + rows$t_stat^2), beta = rows$beta,

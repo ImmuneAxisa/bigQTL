@@ -91,7 +91,8 @@ torchqtl_null_tiles <- function(G, y, projection, orders, perm_batch) {
 torchqtl_perm_scan <- function(input, i, C = input$C, orders,
                                block_variants = 128L, block_bytes = 64 * 1024^2,
                                perm_batch = 128L, dtype = "float32", do_rint = FALSE,
-                               emit = NULL, excluded = integer(), device = "cpu") {
+                               emit = NULL, excluded = integer(), device = "cpu",
+                               compute_null = TRUE) {
   if (!inherits(input, "torchqtl_input")) stop("input must be a torchqtl_input")
   if (!inherits(orders, "torchqtl_orders") || orders$n != length(input$sample_ids)) {
     stop("orders must match the aligned sample count")
@@ -110,7 +111,7 @@ torchqtl_perm_scan <- function(input, i, C = input$C, orders,
   # Scratch accounting includes decoded host matrices, tensor copies,
   # normalized rows, shuffled values, and V-by-B products. Q, C and the B-vector
   # of maxima remain resident outside this tile budget.
-  if (block_bytes < 192 * n + 16) stop("block_bytes cannot hold one variant and one permutation")
+  if (compute_null && block_bytes < 192 * n + 16) stop("block_bytes cannot hold one variant and one permutation")
   variant_limit <- min(block_variants, max(1, floor(block_bytes / (256 * n))))
   batch_limit <- min(perm_batch, floor((block_bytes - 128 * n * variant_limit) /
                                       (64 * n + 16 * variant_limit)))
@@ -142,7 +143,7 @@ torchqtl_perm_scan <- function(input, i, C = input$C, orders,
         null_count <- 0L
         null_retries <- 0L
         null_batch <- batch_limit
-        if (length(usable)) {
+        if (compute_null && length(usable)) {
           null_G <- G[usable, , drop = FALSE]
           null <- torchqtl_null_tiles(null_G, as.numeric(tile_y), projection, orders, batch_limit)
           null_retries <- null$memory_retries
@@ -198,10 +199,10 @@ torchqtl_perm_scan <- function(input, i, C = input$C, orders,
       }
     }
   })
-  result$status <- if (!result$n_tested) "no_valid_variants" else if (!null_tested ||
-    any(!is.finite(maxima))) "no_valid_null" else "ok"
+  result$status <- if (!result$n_tested) "no_valid_variants" else if (compute_null && (!null_tested ||
+    any(!is.finite(maxima)))) "no_valid_null" else "ok"
   result$block_variants <- variant_limit
   result$perm_batch <- batch_limit
-  if (result$status == "ok") result$maxima <- pmin(maxima, 1)
+  if (compute_null && result$status == "ok") result$maxima <- pmin(maxima, 1)
   result
 }

@@ -65,25 +65,20 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
       !identical(saved$signature, signature) || !identical(saved$lead$pheno, input$phenotype_ids)))
     stop("Saved discovery is incompatible with the supplied inputs or discovery settings")
 
-  # Stage an entire run under its destination filesystem, including summary
-  # tables. Publishing a completed directory keeps failed scans retryable.
-  output <- NULL
-  root <- NULL
-  if (!is.null(output_dir)) {
-    dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
-    root <- file.path(normalizePath(output_dir, mustWork = TRUE), "torch")
-    if (file.exists(root) && (!dir.exists(root) || length(list.files(root, all.files = TRUE, no.. = TRUE))))
-      stop("Torch output directory is not empty: ", root)
-    staging <- tempfile(".torch-inference-", tmpdir = dirname(root))
-    on.exit(unlink(staging, recursive = TRUE), add = TRUE)
-    output <- fastqtl_output_open(staging, "torch")
+  output <- torchqtl_output_open(output_dir)
+  if (!is.null(output)) on.exit(unlink(output$staging, recursive = TRUE), add = TRUE)
+  template <- fastqtl_nominal_template(FALSE, TRUE)
+  templates <- if (opt$return_nominal) list(marginal = template)
+  if (opt$return_nominal && mode == "independent") {
+    templates$stepwise <- template
+    templates$allbutone <- template
   }
-  parts <- list(stepwise = list(), allbutone = list())
+  parts <- stats::setNames(vector("list", length(templates)), names(templates))
   memory_retries <- 0L
   variant_limit <- opt$block_variants
   batch_limit <- opt$perm_batch
   qr_device <- opt$device
-  scan <- function(i, conditioning_indices = integer(), analysis = "stepwise", rank = 1L) {
+  scan <- function(i, conditioning_indices = integer(), analysis = "marginal", rank = 1L, marginal_rows_only = FALSE) {
     gene <- input$phenotype_ids[i]
     if (verbose) message("Torch ", analysis, " scan for ", gene, " (rank ", rank, ")")
     C <- input$C
@@ -116,7 +111,7 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
       batch$analysis <- analysis
       batch$indep <- if (analysis == "allbutone") as.integer(rank) else NA_integer_
       batch$conditioning_snps <- paste(input$variant_ids[conditioning_indices], collapse = ";")
-      batch <- batch[names(fastqtl_nominal_template(FALSE, TRUE))]
+      batch <- batch[names(template)]
       if (is.null(output)) parts[[analysis]][[length(parts[[analysis]]) + 1L]] <<- batch else
         fastqtl_output_write_batch(output, input$chromosomes[i], length(conditioning_indices), batch, analysis)
     }
@@ -133,11 +128,12 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
     fit <- torchqtl_perm_scan(input, i, C, orders, variant_limit, opt$block_bytes,
                               batch_limit, opt$dtype, do_rint,
                               emit = if (opt$return_nominal) emit, excluded = conditioning_indices,
-                              device = opt$device)
+                              device = opt$device, compute_null = !marginal_rows_only)
     variant_limit <<- fit$block_variants
-    batch_limit <<- fit$perm_batch
+    if (!marginal_rows_only) batch_limit <<- fit$perm_batch
     if (ncol(C)) qr_device <<- fit$qr_device
     memory_retries <<- memory_retries + fit$memory_retries
+    if (marginal_rows_only) return(invisible(NULL))
     fields <- c("r", "beta", "se", "pvalue", "df", "n_tested", "status")
     row[fields] <- fit[fields]
     if (is.na(fit$lead) || fit$status != "ok") return(row)
@@ -152,6 +148,12 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
     row
   }
   discovery <- if (!is.null(saved)) saved$lead else do.call(rbind, lapply(seq_along(input$phenotype_ids), scan))
+  replay_marginal <- !is.null(saved) && opt$return_nominal
+  if (replay_marginal) {
+    # Restore the per-variant marginal table using observation-only tiles.
+    # The saved discovery remains the source of the global cutoff and leads.
+    for (i in seq_along(input$phenotype_ids)) scan(i, marginal_rows_only = TRUE)
+  }
   pi0 <- if (is.null(saved)) NA_real_ else saved$pi0
   if (is.null(saved)) {
     discovery$qvalue <- discovery$cutoff <- NA_real_
@@ -175,24 +177,14 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
     saveRDS(persisted, file.path(output$path, "discovery.rds"))
     for (name in names(selection)) arrow::write_parquet(selection[[name]], file.path(output$path, paste0(name, ".parquet")))
     arrow::write_parquet(discovery, file.path(output$path, "lead.parquet"))
-    if (!file.rename(output$path, root)) stop("Could not publish torch results to ", root)
   }
-  result_rows <- function(analysis) {
-    if (!opt$return_nominal) return(NULL)
-    if (length(parts[[analysis]])) return(do.call(rbind, parts[[analysis]]))
-    if (!is.null(root) && dir.exists(file.path(root, analysis)))
-      return(arrow::open_dataset(file.path(root, analysis), partitioning =
-        arrow::hive_partition(chromosome = arrow::utf8(), step = arrow::int32())))
-    fastqtl_nominal_template(FALSE, TRUE)
-  }
-  c(list(stepwise = result_rows("stepwise"), allbutone = if (mode == "independent") result_rows("allbutone"),
-         stepwise_dir = if (!is.null(root)) file.path(root, "stepwise"),
-         allbutone_dir = if (!is.null(root) && mode == "independent") file.path(root, "allbutone"),
-         lead = discovery, discovery = persisted, metadata = list(engine = "torch", device = opt$device, dtype = opt$dtype,
+  tables <- torchqtl_output_finish(output, parts, templates)
+  c(tables, list(lead = discovery, discovery = persisted, metadata = list(engine = "torch", device = opt$device, dtype = opt$dtype,
            qr_device = qr_device, block_variants = variant_limit, perm_batch = batch_limit,
            host_operations = c("distribution tails", "beta calibration", "q-values",
                                 if (opt$device == "mps" && qr_device == "cpu") "covariate QR"), memory_retries = memory_retries,
            mode = mode, seed = opt$seed, n_perm = opt$n_perm, fixed_permutations = !is.null(opt$fixed_permutations),
            sample_ids = input$sample_ids, do_rint = do_rint, min_snps = min_snps,
+           reused_discovery = !is.null(saved), replayed_marginal = replay_marginal,
            fdr = opt$fdr, pi0 = pi0, selection_p = opt$selection_p, gene_thresholds = opt$gene_thresholds)), selection)
 }

@@ -60,7 +60,7 @@ main <- function() {
       cis_window = cis_window, do_rint = FALSE, min_snps = 1L, output_dir = NULL, engine = "torch",
       torch_args = list(mode = "interaction", device = device, exposure = exposure,
                         maf_threshold_interaction = oracle$maf_threshold_interaction)))[["elapsed"]]
-    actual <- as.data.frame(scan$stepwise)
+    actual <- as.data.frame(scan$interaction)
     expected <- read_tab(directory, "nominal")
     k <- keys(actual)
     ref_keys <- keys(expected)

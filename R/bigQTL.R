@@ -45,9 +45,14 @@
 #' @param permute_conditioning Run permutations during conditional fits too
 #'   (default FALSE). Requires the native engine and permutation mode.
 #'
-#' @return List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
-#'   stepwise_dir, allbutone_dir. Native scans stream Hive chromosome/step
-#'   partitions and omit SNP-wise BH FDR. Torch scans also return a lead table and model metadata.
+#' @return Native and legacy scans return stepwise, allbutone and their output
+#'   directories. Torch scans label per-variant results as marginal (unconditioned),
+#'   stepwise (forward conditional), allbutone (backward conditional), or interaction
+#'   (genotype-by-exposure). Applicable tables are data frames in memory or Arrow
+#'   datasets with matching directory fields on disk. Requested empty tables have
+#'   typed schemas. Summary-only scans omit per-variant tables and their paths.
+#'   Torch scans also return lead and metadata, plus discovery for permutation and
+#'   independent modes and independent and trace summaries for independent mode.
 #' @export
 run_conditional_qtl <- function(
     bigpheno,                  # bigPheno object with phenotype data (samples x phenotypes)
@@ -80,15 +85,20 @@ run_conditional_qtl <- function(
     default_mode <- if (do_conditioning) "independent" else "nominal"
     mode <- if (is.null(torch_args$mode)) default_mode else
       match.arg(torch_args$mode, c("nominal", "permutation", "independent", "interaction"))
-    if ((!missing(do_allbutone) && do_allbutone || permute_conditioning) && mode != "independent")
-      stop("Conditional fits require independent mode")
-    if (!missing(do_conditioning) && do_conditioning && mode != "independent")
-      stop("do_conditioning requires independent mode")
+    if (permute_conditioning)
+      stop("permute_conditioning is a native-engine option; torch independent mode always uses permutations")
+    if (mode == "independent") {
+      if ((!missing(do_conditioning) && !do_conditioning) ||
+          (!missing(do_allbutone) && !do_allbutone))
+        stop("Torch independent mode requires stepwise and all-but-one conditioning")
+      if (!missing(pval_threshold) || !missing(max_steps))
+        stop("For torch independent mapping use fdr or gene_thresholds in torch_args")
+    } else {
+      if ((!missing(do_allbutone) && do_allbutone) ||
+          (!missing(do_conditioning) && do_conditioning))
+        stop("Conditional fits require independent mode")
+    }
     torch_args$mode <- NULL
-    if (mode == "independent" && (!missing(pval_threshold) || !missing(max_steps)))
-      stop("For torch independent mapping use fdr or gene_thresholds in torch_args")
-    if (mode == "independent" && !missing(do_allbutone) && !do_allbutone && do_conditioning)
-      stop("Torch independent selection requires backward all-but-one rescans")
     budget <- torchqtl_scratch_budget(torch_args[["block_bytes"]], torch_args[["device_block_bytes"]],
                                       torch_args$device)
     torch_args$block_bytes <- budget$effective_block_bytes
@@ -275,8 +285,7 @@ run_conditional_qtl <- function(
 #'   from phenotype PCA (e.g. sex-chromosome phenotypes). Default NULL.
 #' @param ... Additional arguments passed to \code{run_conditional_qtl()}
 #'
-#' @return List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
-#'   stepwise_dir, allbutone_dir
+#' @return The result of \code{run_conditional_qtl()} for the selected engine and mode.
 #' @export
 bigQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
                    n_pheno_pcs = 5, n_geno_pcs = 5,
@@ -333,25 +342,18 @@ bigQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
 #' @param output_dir Directory for Parquet output (default "./qtl_results")
 #' @param verbose Logical; print per-phenotype progress messages (default FALSE)
 #' @param engine Choose native FastQTL, legacy R, or R torch scans.
-#' @param torch_args Named options for R torch scans. Modes are nominal, permutation, independent and interaction.
-#'   Interaction mode requires exposure, a sample-named numeric vector or a matrix with
-#'   sample row names and exposure column names. maf_threshold_interaction sets the
-#'   single-exposure within-half MAF cutoff (default 0.05). device accepts cpu
-#'   (default), cuda, cuda:N, mps or auto. Apple MPS requires float32. On CUDA and MPS,
-#'   device_block_bytes optionally caps scratch tiles below the host block_bytes budget.
-#'   Independent mapping uses a 0.05 discovery FDR and 10000 permutations by default.
-#'   Set n_perm and seed, or supply fixed_permutations (one aligned one-based permutation
-#'   per column). Set block_variants, block_bytes and perm_batch to control batching.
-#'   dtype selects float32 or float64. fdr and lambda configure q-values. gene_thresholds
-#'   takes a table of pheno_name and threshold on the selection_p scale (beta, empirical
-#'   or nominal). subset limits conditioning after global discovery. discovery accepts a
-#'   previous result's discovery object with the same input and settings. return_nominal
-#'   controls emission of SNP-wise rows in permutation and independent modes.
+#' @param torch_args Named options for nominal, permutation and interaction R
+#'   torch scans. Permutation and interaction default to the supplied phenotype
+#'   scale and a one-variant window minimum. Use \code{run_conditional_qtl()}
+#'   for independent mapping. See that function for the full torch options.
 #' @param fastqtl_args Named arguments for `fastqtl_cis()` overriding inherited
 #'   settings.
 #'
-#' @return List with elements stepwise (Arrow dataset), allbutone (NULL),
-#'   stepwise_dir, allbutone_dir. Native scans stream chromosome/step partitions. Torch scans also return a lead table and model metadata.
+#' @return Native and legacy scans return stepwise and its output directory
+#'   along with all-but-one placeholders. Torch returns marginal for nominal
+#'   and permutation modes or interaction for genotype-by-exposure mode, with
+#'   its output directory when written to disk. Torch also returns lead and
+#'   metadata, plus discovery in permutation mode.
 #' @export
 marginalQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
                         cis_window = 1e6, do_rint = TRUE, min_snps = 20,
@@ -360,10 +362,14 @@ marginalQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
                         engine = c("fastqtl", "legacy", "torch"), fastqtl_args = list(), torch_args = list()) {
 
   engine <- match.arg(engine)
-  if (engine == "torch" && is.list(torch_args) &&
-      identical(torch_args$mode, "interaction")) {
-    if (missing(do_rint)) do_rint <- FALSE
-    if (missing(min_snps)) min_snps <- 1L
+  if (engine == "torch" && is.list(torch_args) && !is.null(torch_args[["mode"]])) {
+    mode <- match.arg(torch_args[["mode"]], c("nominal", "permutation", "interaction", "independent"))
+    if (mode == "independent") stop("Use run_conditional_qtl() for torch independent mode")
+    if (mode != "nominal") {
+      if (missing(do_rint)) do_rint <- FALSE
+      if (missing(min_snps)) min_snps <- 1L
+    }
+    torch_args$mode <- mode
   }
 
   run_conditional_qtl(

@@ -56,8 +56,8 @@ test_that("interaction tiles preserve sample alignment, lead and typed parquet r
   expect_identical(one$lead$snp, "v2")
   expect_identical(one$lead$exposure, "continuous")
   expect_equal(one$lead$n_tested, 2)
-  restored <- as.data.frame(dplyr::collect(disk$stepwise))
-  expect_equal(one$stepwise, restored[names(one$stepwise)])
+  restored <- as.data.frame(dplyr::collect(disk$interaction))
+  expect_equal(one$interaction, restored[names(one$interaction)])
   expect_equal(as.data.frame(arrow::read_parquet(file.path(path, "torch", "lead.parquet"))), one$lead)
   expect_true(all(c("qr:cpu", "pvalue:cpu") %in% one$metadata$host_operations))
   expect_error(interaction_scan(x, path = path), "not empty")
@@ -74,13 +74,13 @@ test_that("single exposure MAF uses stable equal-sized halves even with ties", {
   boundary[lower[1L]] <- 2  # lower MAF is exactly 0.05
   x$G <- cbind(x$G, boundary = boundary)
   single <- interaction_scan(x, x$E[, 1, drop = FALSE])
-  expect_identical(unique(single$stepwise$snp), c("v1", "v2", "boundary"))
+  expect_identical(unique(single$interaction$snp), c("v1", "v2", "boundary"))
   multi <- interaction_scan(x)
-  expect_identical(unique(multi$stepwise$snp), c("v1", "v2", "upper_only", "boundary"))
+  expect_identical(unique(multi$interaction$snp), c("v1", "v2", "upper_only", "boundary"))
   x$G <- x$G[, c("constant", "missing"), drop = FALSE]
   empty <- interaction_scan(x)
   expect_identical(empty$lead$status, "no_valid_variants")
-  expect_equal(nrow(empty$stepwise), 0L)
+  expect_equal(nrow(empty$interaction), 0L)
 })
 
 test_that("interaction scan identifies singular designs and handles constant outcomes", {
@@ -92,7 +92,7 @@ test_that("interaction scan identifies singular designs and handles constant out
   x$Y[,] <- 1
   flat <- interaction_scan(x)
   expect_identical(flat$lead$status, "no_valid_variants")
-  expect_true(all(is.na(flat$stepwise$pvalue)))
+  expect_true(all(is.na(flat$interaction$pvalue)))
 })
 
 test_that("interaction OOM replays the tile before rows or leads are committed", {
@@ -104,7 +104,7 @@ test_that("interaction OOM replays the tile before rows or leads are committed",
     original(input, i, offset, limit, ...)
   })
   retry <- interaction_scan(x, limit = 3L)
-  expect_equal(retry$stepwise, reference$stepwise)
+  expect_equal(retry$interaction, reference$interaction)
   expect_equal(retry$lead, reference$lead)
   expect_equal(retry$metadata$memory_retries, 1L)
 })
@@ -139,6 +139,6 @@ for (backend in c("cuda", "mps")) {
     expect_identical(fit$lead$snp, expected$lead$snp)
     expect_identical(fit$lead$exposure, expected$lead$exposure)
     for (field in c("beta", "se", "t_stat"))
-      expect_equal(fit$stepwise[[field]], expected$stepwise[[field]], tolerance = 2e-5)
+      expect_equal(fit$interaction[[field]], expected$interaction[[field]], tolerance = 2e-5)
   })
 }

@@ -47,27 +47,20 @@ for a phenotype (default 20)}
 
 \item{engine}{Choose native FastQTL, legacy R, or R torch scans.}
 
-\item{torch_args}{Named options for R torch scans. Modes are nominal, permutation, independent and interaction.
-Interaction mode requires exposure, a sample-named numeric vector or a matrix with
-sample row names and exposure column names. maf_threshold_interaction sets the
-single-exposure within-half MAF cutoff (default 0.05). device accepts cpu
-(default), cuda, cuda:N, mps or auto. Apple MPS requires float32. On CUDA and MPS,
-device_block_bytes optionally caps scratch tiles below the host block_bytes budget.
-Independent mapping uses a 0.05 discovery FDR and 10000 permutations by default.
-Set n_perm and seed, or supply fixed_permutations (one aligned one-based permutation
-per column). Set block_variants, block_bytes and perm_batch to control batching.
-dtype selects float32 or float64. fdr and lambda configure q-values. gene_thresholds
-takes a table of pheno_name and threshold on the selection_p scale (beta, empirical
-or nominal). subset limits conditioning after global discovery. discovery accepts a
-previous result's discovery object with the same input and settings. return_nominal
-controls emission of SNP-wise rows in permutation and independent modes.}
+\item{torch_args}{Named options for nominal, permutation and interaction R
+torch scans. Permutation and interaction default to the supplied phenotype
+scale and a one-variant window minimum. Use \code{run_conditional_qtl()}
+for independent mapping. See that function for the full torch options.}
 
 \item{fastqtl_args}{Named arguments for \code{fastqtl_cis()} overriding inherited
 settings.}
 }
 \value{
-List with elements stepwise (Arrow dataset), allbutone (NULL),
-stepwise_dir, allbutone_dir. Native scans stream chromosome/step partitions. Torch scans also return a lead table and model metadata.
+Native and legacy scans return stepwise and its output directory
+along with all-but-one placeholders. Torch returns marginal for nominal
+and permutation modes or interaction for genotype-by-exposure mode, with
+its output directory when written to disk. Torch also returns lead and
+metadata, plus discovery in permutation mode.
 }
 \description{
 A convenience wrapper around \code{run_conditional_qtl()} that disables

@@ -56,7 +56,7 @@ test_that("replaying both variant and permutation tiles preserves every emitted 
   nominal <- marginalQTL(pheno, snps, coords, NULL, cis_window = 0, do_rint = FALSE,
     min_snps = 1L, output_dir = tempfile(), engine = "torch",
     torch_args = list(dtype = "float64", block_variants = 6L))
-  stored <- as.data.frame(nominal$stepwise)
+  stored <- as.data.frame(nominal$marginal)
   expect_identical(sort(stored$snp), colnames(G))
   expect_equal(stored$beta[match(colnames(G), stored$snp)], expected_rows$beta, tolerance = 1e-12)
   expect_equal(nominal$metadata$memory_retries, 1L)

@@ -84,9 +84,14 @@ settings. Use \code{mode = "permutation"} to add initial permutation inference.}
 (default FALSE). Requires the native engine and permutation mode.}
 }
 \value{
-List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
-stepwise_dir, allbutone_dir. Native scans stream Hive chromosome/step
-partitions and omit SNP-wise BH FDR. Torch scans also return a lead table and model metadata.
+Native and legacy scans return stepwise, allbutone and their output
+directories. Torch scans label per-variant results as marginal (unconditioned),
+stepwise (forward conditional), allbutone (backward conditional), or interaction
+(genotype-by-exposure). Applicable tables are data frames in memory or Arrow
+datasets with matching directory fields on disk. Requested empty tables have
+typed schemas. Summary-only scans omit per-variant tables and their paths.
+Torch scans also return lead and metadata, plus discovery for permutation and
+independent modes and independent and trace summaries for independent mode.
 }
 \description{
 Performs conditional cis-QTL analysis using stepwise conditioning and

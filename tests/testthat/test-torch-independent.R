@@ -53,7 +53,7 @@ test_that("singleton and exhausted or repeated forward fits produce diagnostic t
   scan <- function(i, conditioning_indices, analysis, rank) make_torch_signal_row(index = 1L)
   result <- torchqtl_independent(make_torch_signal_input(), discovery, scan)
   expect_identical(result$independent$snp, "A")
-  expect_identical(result$independent$analysis, "stepwise")
+  expect_identical(result$independent$analysis, "marginal")
   expect_identical(result$trace$decision, c("selected", "repeated_winner"))
   scan <- function(i, conditioning_indices, analysis, rank) make_torch_signal_row(df = 0)
   result <- torchqtl_independent(make_torch_signal_input(), discovery, scan)

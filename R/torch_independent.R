@@ -56,9 +56,9 @@ torchqtl_independent <- function(input, discovery, scan, gene_thresholds = NULL,
     cutoff <- cutoffs[gene_number]
     discovery_index <- match(gene, discovery_ids)
     seed <- if (!is.na(discovery_index)) discovery[discovery_index, , drop = FALSE] else
-      scan(i, integer(), analysis = "stepwise", rank = 1L)
+      scan(i, integer(), analysis = "marginal", rank = 1L)
     seed <- torchqtl_signal_row(seed, input, gene, cutoff, selection_p, manual,
-                                integer(), "stepwise", 1L)
+                                integer(), "marginal", 1L)
     traces[[length(traces) + 1L]] <- seed
     if (!seed$passed) next
     forward <- list(seed)

@@ -35,15 +35,15 @@ for (backend in c("cpu", "cuda", "mps")) {
     expected <- read("nominal")
     expect_identical(nom$metadata$device, resolved)
     expect_equal(nom$metadata$effective_block_bytes, if (backend == "cpu") 64 * 1024^2 else 16 * 1024^2)
-    expect_identical(nom$stepwise$snp, expected$variant_id)
-    expect_identical(nom$stepwise$pheno, expected$phenotype_id)
-    expect_identical(is.finite(nom$stepwise$beta), is.finite(expected$beta))
+    expect_identical(nom$marginal$snp, expected$variant_id)
+    expect_identical(nom$marginal$pheno, expected$phenotype_id)
+    expect_identical(is.finite(nom$marginal$beta), is.finite(expected$beta))
     valid <- is.finite(expected$beta)
     for (field in c("beta", "se")) {
       ref <- expected[[field]][valid]
-      expect_true(all(abs(nom$stepwise[[field]][valid] - ref) <= 2e-6 + 2e-5 * abs(ref)))
+      expect_true(all(abs(nom$marginal[[field]][valid] - ref) <= 2e-6 + 2e-5 * abs(ref)))
     }
-    expect_lt(max(abs(log10(nom$stepwise$pvalue[valid]) - log10(expected$pvalue[valid]))), 2e-4)
+    expect_lt(max(abs(log10(nom$marginal$pvalue[valid]) - log10(expected$pvalue[valid]))), 2e-4)
 
     opt$fixed_permutations <- mat("fixed_permutations")
     opt$return_nominal <- FALSE

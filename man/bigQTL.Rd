@@ -36,8 +36,7 @@ from phenotype PCA (e.g. sex-chromosome phenotypes). Default NULL.}
 \item{...}{Additional arguments passed to \code{run_conditional_qtl()}}
 }
 \value{
-List with elements: stepwise (Arrow dataset), allbutone (Arrow dataset or NULL),
-stepwise_dir, allbutone_dir
+The result of \code{run_conditional_qtl()} for the selected engine and mode.
 }
 \description{
 A convenience wrapper around \code{run_conditional_qtl()} that optionally

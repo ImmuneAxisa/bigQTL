@@ -173,19 +173,8 @@ torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_wind
   bytes_per_variant <- 128 * length(input$sample_ids) * (1 + 2 * J) + 32 * (1 + 2 * J)^2
   tile_limit <- min(opt$block_variants, floor(opt$block_bytes / bytes_per_variant))
   if (tile_limit < 1L) stop("block_bytes cannot hold one interaction variant")
-  staging <- NULL
-  root <- NULL
-  output <- NULL
-  if (!is.null(output_dir)) {
-    dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
-    root <- file.path(normalizePath(output_dir, mustWork = TRUE), "torch")
-    if (file.exists(root) && (!dir.exists(root) || length(list.files(root, all.files = TRUE, no.. = TRUE)))) {
-      stop("Torch output directory is not empty: ", root)
-    }
-    staging <- tempfile(".torch-interaction-", tmpdir = dirname(root))
-    on.exit(unlink(staging, recursive = TRUE), add = TRUE)
-    output <- fastqtl_output_open(staging, "torch")
-  }
+  output <- torchqtl_output_open(output_dir)
+  if (!is.null(output)) on.exit(unlink(output$staging, recursive = TRUE), add = TRUE)
   rows <- list()
   leads <- list()
   operations <- character()
@@ -242,23 +231,15 @@ torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_wind
     lead$status <- if (length(candidates) < min_snps) "insufficient_cis" else if (!tested) "no_valid_variants" else "ok"
     leads[[i]] <- lead
   }
-  nominal <- if (length(rows)) do.call(rbind, rows) else torchqtl_interaction_template()
   lead <- if (length(leads)) do.call(rbind, leads) else transform(torchqtl_interaction_template(),
                     n_cis = integer(), n_tested = integer(), status = character())
   rownames(lead) <- NULL
-  directory <- NULL
-  if (!is.null(output)) {
-    arrow::write_parquet(lead, file.path(output$path, "lead.parquet"))
-    dir.create(file.path(output$path, "interaction"), showWarnings = FALSE)
-    if (!file.rename(output$path, root)) stop("Cannot publish completed interaction output")
-    directory <- file.path(root, "interaction")
-    if (length(output$files)) nominal <- arrow::open_dataset(directory,
-      partitioning = arrow::hive_partition(chromosome = arrow::utf8(), step = arrow::int32()))
-  }
-  list(stepwise = nominal, allbutone = NULL, stepwise_dir = directory, allbutone_dir = NULL,
-       lead = lead, metadata = list(engine = "torch", mode = "interaction", device = opt$device,
+  if (!is.null(output)) arrow::write_parquet(lead, file.path(output$path, "lead.parquet"))
+  tables <- torchqtl_output_finish(output, list(interaction = rows),
+                                  list(interaction = torchqtl_interaction_template()))
+  c(tables, list(lead = lead, metadata = list(engine = "torch", mode = "interaction", device = opt$device,
        dtype = opt$dtype, qr_device = projection$qr_device, df = df, exposure_names = colnames(exposure),
        maf_threshold_interaction = opt$maf_threshold_interaction,
        host_operations = unique(c(paste0("qr:", projection$qr_device), "tstat:cpu", "pvalue:cpu", operations)),
-       memory_retries = retries, block_variants = as.integer(tile_limit), sample_ids = input$sample_ids))
+       memory_retries = retries, block_variants = as.integer(tile_limit), sample_ids = input$sample_ids)))
 }

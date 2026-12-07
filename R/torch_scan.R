@@ -21,25 +21,10 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
                         floor(defaults$block_bytes / (256 * length(input$sample_ids))))
   if (variant_limit < 1L) stop("block_bytes cannot hold one nominal variant")
   memory_retries <- 0L
-  output <- NULL
-  if (!is.null(output_dir)) {
-    output <- fastqtl_output_open(output_dir, "torch")
-    lock <- file.path(output$path, ".writing")
-    if (!dir.create(lock, showWarnings = FALSE)) stop("Another torch scan owns this output directory")
-    on.exit(unlink(lock, recursive = TRUE), add = TRUE)
-    # A writer could have finished between the initial empty check and lock acquisition.
-    if (length(setdiff(list.files(output$path, all.files = TRUE, no.. = TRUE), ".writing"))) {
-      stop("Torch output directory is not empty")
-    }
-    complete <- FALSE
-    on.exit({
-      if (!complete) unlink(file.path(output$path, c("stepwise", "lead.parquet")), recursive = TRUE)
-      unlink(lock, recursive = TRUE)
-    }, add = FALSE)
-  }
+  output <- torchqtl_output_open(output_dir)
+  if (!is.null(output)) on.exit(unlink(output$staging, recursive = TRUE), add = TRUE)
   rows <- list()
   leads <- list()
-  nominal <- fastqtl_nominal_template(FALSE, TRUE)
   for (i in seq_along(input$phenotype_ids)) {
     gene <- input$phenotype_ids[i]
     chr <- input$chromosomes[i]
@@ -72,10 +57,10 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
       batch <- data.frame(pheno = gene, chromosome = chr, snp = rownames(G),
                           beta = as.numeric(fit$beta), se = as.numeric(fit$se),
                           t_stat = as.numeric(fit$t_stat), pvalue = as.numeric(fit$pvalue),
-                          step = 0L, analysis = "stepwise", indep = NA_integer_,
+                          step = 0L, analysis = "marginal", indep = NA_integer_,
                           conditioning_snps = "", stringsAsFactors = FALSE)
       if (is.null(output)) rows[[length(rows) + 1L]] <- batch else {
-        fastqtl_output_write_batch(output, chr, 0L, batch, "stepwise")
+        fastqtl_output_write_batch(output, chr, 0L, batch, "marginal")
       }
       score <- abs(as.numeric(fit$cor))
       tested <- tested + sum(is.finite(score))
@@ -93,20 +78,13 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
   }
   lead <- if (length(leads)) do.call(rbind, leads) else
     fastqtl_lead(character(), character(), integer(), integer(), permutation = FALSE)
-  if (length(rows)) nominal <- do.call(rbind, rows)
-  stepwise_dir <- NULL
-  if (!is.null(output)) {
-    arrow::write_parquet(lead, file.path(output$path, "lead.parquet"))
-    stepwise_dir <- file.path(output$path, "stepwise")
-    dir.create(stepwise_dir, showWarnings = FALSE)
-    if (length(output$files)) nominal <- arrow::open_dataset(stepwise_dir,
-      partitioning = arrow::hive_partition(chromosome = arrow::utf8(), step = arrow::int32()))
-  }
-  complete <- TRUE
-  list(stepwise = nominal, allbutone = NULL, stepwise_dir = stepwise_dir, allbutone_dir = NULL,
-       lead = lead, metadata = list(engine = "torch", device = device, dtype = dtype,
+  if (!is.null(output)) arrow::write_parquet(lead, file.path(output$path, "lead.parquet"))
+  tables <- torchqtl_output_finish(output, list(marginal = rows),
+                                  list(marginal = fastqtl_nominal_template(FALSE, TRUE)))
+  c(tables, list(lead = lead, metadata = list(engine = "torch", mode = "nominal", device = device, dtype = dtype,
        qr_device = projection$qr_device, memory_retries = memory_retries, block_variants = variant_limit,
-       do_rint = do_rint, min_snps = min_snps, sample_ids = input$sample_ids, df = projection$df))
+       do_rint = do_rint, min_snps = min_snps, sample_ids = input$sample_ids, df = projection$df)))
+
 }
 
 # Preserve the inference dtype during the upstream sentinel-sum imputation.

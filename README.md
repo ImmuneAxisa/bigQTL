@@ -190,12 +190,26 @@ fit <- marginalQTL(
   engine = "torch", do_rint = FALSE, min_snps = 1L,
   output_dir = NULL, torch_args = list(block_variants = 128L)
 )
-fit$stepwise  # signed effect, SE, t statistic and two-sided p per pair
+fit$marginal  # signed effect, SE, t statistic and two-sided p per pair
 fit$lead      # best tested variant and status per phenotype
 ```
 
-With an output directory, the torch engine streams chromosome and step
-partitions under `torch/stepwise` and writes `torch/lead.parquet`.
+With an output directory, the torch engine writes partitioned Parquet datasets
+using these names.
+
+| Result | Folder | Rows |
+| --- | --- | --- |
+| `fit$marginal` | `torch/marginal` | Unconditioned associations at step zero |
+| `fit$stepwise` | `torch/stepwise` | Forward scans with at least one conditioned SNP |
+| `fit$allbutone` | `torch/allbutone` | Backward scans, with `indep` identifying the omitted forward rank |
+| `fit$interaction` | `torch/interaction` | Genotype, exposure, and genotype-by-exposure terms |
+
+Each per-variant table carries its name in `analysis`. On disk, its corresponding
+`*_dir` points to a readable dataset, including when a requested table is empty.
+Independent mode also writes `torch/independent.parquet` and
+`torch/trace.parquet`. All torch modes write `torch/lead.parquet`.
+Replace earlier torch reads of `fit$stepwise` for step-zero or interaction rows
+with `fit$marginal` or `fit$interaction`, respectively.
 `fit$metadata` records precision, sample order and residual degrees of freedom.
 `bigQTL()` applies its usual PC preprocessing. Set both PC counts to zero
 for a prepared covariate matrix and use `do_conditioning = FALSE` for nominal mapping.
@@ -220,7 +234,10 @@ Set `torch_args = list(mode = "permutation")` to stop after discovery.
 For a subsequent subset, pass `discovery = fit$discovery` and
 `subset = c("gene_A", "gene_B")` inside `torch_args`, keeping the original
 FBMs, covariates, coordinates and discovery settings. A streamed run also saves
-this object as `torch/discovery.rds`. Reusing discovery skips marginal rescans.
+this object as `torch/discovery.rds`. Reuse skips marginal permutations and
+discovery calibration. With `return_nominal = TRUE`, the run regenerates the
+per-variant marginal table from observed values across the original family.
+Use `return_nominal = FALSE` to skip that pass and emit only summaries.
 
 For loci selected beforehand, pass a table with one cutoff per gene.
 The marginal, forward and backward decisions all use that gene's cutoff.
@@ -254,7 +271,7 @@ fit <- marginalQTL(
   torch_args = list(mode = "interaction", exposure = exposure_by_sample,
                     device = "cpu", block_bytes = 64 * 1024^2)
 )
-fit$stepwise    # genotype, exposure and genotype-by-exposure estimates
+fit$interaction # genotype, exposure and genotype-by-exposure estimates
 fit$lead        # strongest absolute interaction t per phenotype
 ```
 

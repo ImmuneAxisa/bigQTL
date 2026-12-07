@@ -161,28 +161,28 @@ test_that("public torch nominal scans agree across wrappers and Parquet output",
                design_base = d$design, cis_window = 2, do_rint = TRUE, min_snps = 1L,
                engine = "torch", output_dir = NULL, torch_args = list(block_variants = 1L))
   memory <- do.call(marginalQTL, args)
-  expect_identical(memory$stepwise$snp, c("rs1", "rs2", "rs3", "rs5"))
+  expect_identical(memory$marginal$snp, c("rs1", "rs2", "rs3", "rs5"))
   expect_identical(memory$lead$n_tested, c(3L, 0L))
   expect_identical(memory$metadata$engine, "torch")
   ids <- as.integer(sub("s", "", rownames(d$design)))
   dosage <- d$dosage[ids, 3]
   dosage[is.na(dosage)] <- mean(dosage, na.rm = TRUE)
   model <- lm(rint(d$expression[ids, 1]) ~ dosage + d$design)
-  expect_equal(memory$stepwise$beta[3], unname(coef(model)[2]), tolerance = 1e-5)
+  expect_equal(memory$marginal$beta[3], unname(coef(model)[2]), tolerance = 1e-5)
   args$output_dir <- tempfile()
   args$torch_args <- list(block_variants = 3L)
   disk <- do.call(bigQTL, c(args, list(n_geno_pcs = 0, n_pheno_pcs = 0, do_conditioning = FALSE)))
-  actual <- as.data.frame(disk$stepwise)
-  actual <- actual[match(memory$stepwise$snp, actual$snp), names(memory$stepwise)]
+  actual <- as.data.frame(disk$marginal)
+  actual <- actual[match(memory$marginal$snp, actual$snp), names(memory$marginal)]
   rownames(actual) <- NULL
-  expect_equal(as.data.frame(actual), memory$stepwise, tolerance = 1e-5)
+  expect_equal(as.data.frame(actual), memory$marginal, tolerance = 1e-5)
   expect_equal(as.data.frame(arrow::read_parquet(file.path(args$output_dir, "torch", "lead.parquet"))),
                disk$lead)
   expect_error(do.call(marginalQTL, args), "not empty")
   expect_error(do.call(run_conditional_qtl, c(args, list(do_allbutone = TRUE, do_conditioning = FALSE))), "independent")
   args["output_dir"] <- list(NULL)
   args$min_snps <- 10
-  expect_identical(do.call(marginalQTL, args)$stepwise, fastqtl_nominal_template(FALSE, TRUE))
+  expect_identical(do.call(marginalQTL, args)$marginal, fastqtl_nominal_template(FALSE, TRUE))
 })
 
 test_that("a failed torch scan can retry its output directory", {
@@ -198,5 +198,36 @@ test_that("a failed torch scan can retry its output directory", {
   expect_error(run(), "finite")
   expect_length(list.files(file.path(dir, "torch"), all.files = TRUE, no.. = TRUE), 0L)
   d$bigsnp$genotypes[1, 2] <- old
-  expect_s3_class(run()$stepwise, "Dataset")
+  expect_s3_class(run()$marginal, "Dataset")
+})
+
+test_that("torch wrapper defaults follow the requested mode", {
+  skip_if_not_installed("torch")
+  if (!torch::torch_is_installed()) skip("CPU libtorch required")
+  d <- make_torch_input_fixture(TRUE)
+  d$pheno_coord$chromosome <- "1"
+  d$bigpheno$pheno[, 2L] <- c(1, 3, 5, 2, 1, 4)
+  args <- list(bigpheno = d$bigpheno, bigsnp = d$bigsnp, pheno_coord = d$pheno_coord,
+               design_base = d$design, cis_window = 2, engine = "torch", output_dir = NULL,
+               torch_args = list(mode = "permutation", n_perm = 64L, lambda = 0))
+  skip_if_not_installed("qvalue")
+  direct <- do.call(run_conditional_qtl, args)
+  marginal <- do.call(marginalQTL, args)
+  wrapper <- do.call(bigQTL, c(args, list(n_geno_pcs = 0, n_pheno_pcs = 0)))
+  expect_identical(marginal$lead, direct$lead)
+  expect_identical(wrapper$lead, direct$lead)
+  expect_identical(marginal$metadata$min_snps, 1L)
+  expect_false(marginal$metadata$do_rint)
+  args$do_rint <- TRUE
+  args$min_snps <- 20L
+  configured <- do.call(marginalQTL, args)
+  expect_true(configured$metadata$do_rint)
+  expect_identical(configured$metadata$min_snps, 20L)
+  expect_true(all(configured$lead$status == "insufficient_cis"))
+  args$torch_args <- list(mode = "independent")
+  expect_error(do.call(marginalQTL, args), "Use run_conditional_qtl")
+  expect_error(do.call(run_conditional_qtl, c(args, list(do_conditioning = FALSE))),
+               "requires stepwise and all-but-one")
+  expect_error(do.call(run_conditional_qtl, c(args, list(do_allbutone = FALSE))),
+               "requires stepwise and all-but-one")
 })
