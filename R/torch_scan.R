@@ -1,10 +1,11 @@
 # Nominal workflow shared by the public marginal and high-level wrappers.
 torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
                           do_rint, min_snps, output_dir, verbose, options) {
-  defaults <- list(block_variants = 128L, block_bytes = 64 * 1024^2, dtype = "float32", device = "cpu")
+  defaults <- list(block_variants = 128L, block_bytes = 64 * 1024^2, dtype = "float32",
+                   device = "cpu", paired_covariates = NULL)
   if (!is.list(options) || length(names(options)) != length(options) ||
       anyDuplicated(names(options)) || any(!names(options) %in% names(defaults))) {
-    stop("torch_args must be a named list of block_variants, block_bytes, dtype or device")
+    stop("Unknown, duplicated or unnamed torch nominal option")
   }
   defaults[names(options)] <- options
   dtype <- match.arg(defaults$dtype, c("float32", "float64"))
@@ -13,8 +14,13 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
   fastqtl_scalar(defaults$block_bytes, "block_bytes", 1)
   fastqtl_scalar(min_snps, "min_snps", 1, integer = TRUE)
   if (!is.logical(do_rint) || length(do_rint) != 1L || is.na(do_rint)) stop("Invalid do_rint")
-  input <- torchqtl_prepare_input(bigpheno, bigsnp, pheno_coord, design, cis_window)
+  input <- torchqtl_prepare_input(bigpheno, bigsnp, pheno_coord, design, cis_window, defaults$paired_covariates)
   projection <- torchqtl_residualizer(input$C, length(input$sample_ids), dtype, device)
+  df <- projection$df
+  if (length(input$paired$phenotypes)) {
+    df <- stats::setNames(df - as.integer(!is.na(input$paired$columns)), input$phenotype_ids)
+  }
+  qr_device <- projection$qr_device
   # Include decoded host doubles, inference copies, normalized tensors and
   # regression output. Resident covariates and Arrow output are separate.
   variant_limit <- min(defaults$block_variants,
@@ -30,6 +36,13 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
     chr <- input$chromosomes[i]
     candidates <- torchqtl_window_indices(input, i)
     if (verbose) message("Torch nominal scan: ", gene)
+    C <- torchqtl_phenotype_design(input, i)
+    paired_qr <- torchqtl_paired_qr(input, i, C)
+    model <- projection
+    if (!is.null(paired_qr)) {
+      model <- torchqtl_residualizer(C, length(input$sample_ids), dtype, device)
+      qr_device <- unique(c(qr_device, model$qr_device))
+    }
     best <- NULL
     best_r <- -Inf
     tested <- 0L
@@ -43,7 +56,11 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
         tile_y <- if (is.null(y)) tile$Y else y
         if (is.null(y) && do_rint) tile_y[] <- rint(as.numeric(tile_y))
         G <- torchqtl_impute_tile(tile, dtype, device)
-        fit <- torchqtl_nominal(G, tile_y, dtype = dtype, device = device, residualizer = projection)
+        if (!is.null(paired_qr)) {
+          G[!torchqtl_paired_estimable(G, paired_qr), ] <- 0
+          if (is.null(y) && !torchqtl_paired_estimable(tile_y, paired_qr)) tile_y[] <- 0
+        }
+        fit <- torchqtl_nominal(G, tile_y, dtype = dtype, device = device, residualizer = model)
         list(tile = tile, G = G, y = tile_y, fit = fit)
       }, variant_limit)
       variant_limit <- attempt$limit
@@ -82,8 +99,8 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
   tables <- torchqtl_output_finish(output, list(marginal = rows),
                                   list(marginal = fastqtl_nominal_template(FALSE, TRUE)))
   c(tables, list(lead = lead, metadata = list(engine = "torch", mode = "nominal", device = device, dtype = dtype,
-       qr_device = projection$qr_device, memory_retries = memory_retries, block_variants = variant_limit,
-       do_rint = do_rint, min_snps = min_snps, sample_ids = input$sample_ids, df = projection$df)))
+       qr_device = qr_device, memory_retries = memory_retries, block_variants = variant_limit,
+       do_rint = do_rint, min_snps = min_snps, sample_ids = input$sample_ids, df = df, paired_phenotypes = input$paired$phenotypes)))
 
 }
 

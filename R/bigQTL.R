@@ -27,6 +27,10 @@
 #'   Abnormal events (e.g. sd=0, no cis-SNPs) are always emitted as warnings.
 #' @param engine Choose native joint scans (default), legacy R, or R torch scans.
 #' @param torch_args Named options for R torch scans. Modes are nominal, permutation, independent and interaction.
+#'   Set paired_covariates to a bigPheno with one numeric adjustment column per
+#'   phenotype. Sample and phenotype IDs match the scan by name. Phenotypes
+#'   without a paired column use the shared design. Supported in nominal,
+#'   permutation and interaction modes.
 #'   Interaction mode requires exposure, a sample-named numeric vector or a matrix with
 #'   sample row names and exposure column names. maf_threshold_interaction sets the
 #'   single-exposure within-half MAF cutoff (default 0.05). device accepts cpu
@@ -88,6 +92,8 @@ run_conditional_qtl <- function(
     if (permute_conditioning)
       stop("permute_conditioning is a native-engine option; torch independent mode always uses permutations")
     if (mode == "independent") {
+      if (!is.null(torch_args[["paired_covariates"]]))
+        stop("paired_covariates is supported in torch nominal, permutation and interaction modes")
       if ((!missing(do_conditioning) && !do_conditioning) ||
           (!missing(do_allbutone) && !do_allbutone))
         stop("Torch independent mode requires stepwise and all-but-one conditioning")
@@ -346,6 +352,9 @@ bigQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
 #'   torch scans. Permutation and interaction default to the supplied phenotype
 #'   scale and a one-variant window minimum. Use \code{run_conditional_qtl()}
 #'   for independent mapping. See that function for the full torch options.
+#'   Set paired_covariates to a bigPheno with one numeric adjustment column per
+#'   phenotype. Sample and phenotype IDs match the scan by name. Phenotypes
+#'   without a paired column use the shared design.
 #' @param fastqtl_args Named arguments for `fastqtl_cis()` overriding inherited
 #'   settings.
 #'

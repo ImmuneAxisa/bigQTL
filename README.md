@@ -259,6 +259,37 @@ The independent and permutation procedures in `run_conditional_qtl()` default
 to the supplied phenotype scale and a minimum of one cis variant. Explicit
 preprocessing arguments take precedence.
 
+### Phenotype-specific adjustment
+
+Use `torch_args$paired_covariates` to add one adjustment vector per
+phenotype to the shared `design_base`. Wrap the matrix in `bigPheno()`,
+with sample IDs as row names and target phenotype IDs as column names.
+The scan matches both by ID, even when the FBMs store the samples or
+phenotypes in different orders. Supply finite numeric values for the
+aligned samples. Phenotypes without a column use the shared design alone.
+
+```r
+paired <- bigPheno(lead_dosages_by_sample_and_gene)
+fit <- marginalQTL(
+  bigpheno, bigsnp, pheno_coord, design_base,
+  engine = "torch", do_rint = FALSE, min_snps = 1L, output_dir = NULL,
+  torch_args = list(paired_covariates = paired)
+)
+```
+
+Add `mode = "permutation"` for permutation discovery or use the same
+option with `mode = "interaction"` and a sample-keyed exposure. Paired
+covariates consume one residual degree of freedom for each matched
+phenotype. `fit$metadata$paired_phenotypes` identifies the adjusted
+phenotypes. Nominal and interaction fits return a named
+`fit$metadata$df` vector when paired adjustment is used. Permutation
+fits record `df` in the lead table. For a paired model, a SNP fully
+explained by the covariates has unavailable association statistics and
+cannot become the lead. Interaction scans omit those SNPs from the term
+table. Paired adjustment is available in the three scan modes above.
+
+### Cis interactions
+
 For a cis genotype-by-exposure scan, supply the exposure by sample ID. A
 sample-by-exposure matrix fits all named columns in one model. Keep the
 exposure columns out of the base covariate design to avoid duplicating

@@ -5,7 +5,8 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
   defaults <- list(n_perm = 10000L, seed = 1L, fixed_permutations = NULL,
                    perm_batch = 128L, block_variants = 128L, block_bytes = 64 * 1024^2,
                    dtype = "float32", device = "cpu", fdr = 0.05, lambda = NULL, gene_thresholds = NULL,
-                   selection_p = "beta", subset = NULL, discovery = NULL, return_nominal = TRUE)
+                   selection_p = "beta", subset = NULL, discovery = NULL, return_nominal = TRUE,
+                   paired_covariates = NULL)
   if (!is.list(options) || length(names(options)) != length(options) ||
       anyDuplicated(names(options)) || any(!names(options) %in% names(defaults))) {
     stop("Unknown, duplicated or unnamed torch inference option")
@@ -41,7 +42,7 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
   }
   if (!is.null(opt$subset) && (mode != "independent" || anyDuplicated(opt$subset) ||
       !all(opt$subset %in% pheno_coord$pheno_name))) stop("Invalid independent subset")
-  input <- torchqtl_prepare_input(bigpheno, bigsnp, pheno_coord, design, cis_window)
+  input <- torchqtl_prepare_input(bigpheno, bigsnp, pheno_coord, design, cis_window, opt$paired_covariates)
   orders <- torchqtl_orders(length(input$sample_ids), opt$n_perm, opt$seed, opt$fixed_permutations)
 
   # Bind a saved discovery to the input FBMs and model used to generate it.
@@ -58,6 +59,9 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
     opt$fixed_permutations, opt$fdr, opt$lambda)
   # The original CPU-only release saved this exact list of model inputs.
   if (opt$device != "cpu") provenance$device <- opt$device
+  if (length(input$paired$phenotypes)) {
+    provenance$paired <- list(backing(input$paired$fbm), input$paired$rows, input$paired$columns)
+  }
   signature <- digest::digest(provenance, algo = "sha256")
   saved <- opt$discovery
   if (!is.null(saved) && (mode != "independent" || !is.null(opt$gene_thresholds) ||
@@ -81,7 +85,7 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
   scan <- function(i, conditioning_indices = integer(), analysis = "marginal", rank = 1L, marginal_rows_only = FALSE) {
     gene <- input$phenotype_ids[i]
     if (verbose) message("Torch ", analysis, " scan for ", gene, " (rank ", rank, ")")
-    C <- input$C
+    C <- torchqtl_phenotype_design(input, i)
     if (length(conditioning_indices)) {
       # The current model needs all selected columns, but decoding and
       # device imputation share the same bounded scratch budget as a scan.
@@ -185,6 +189,6 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
                                 if (opt$device == "mps" && qr_device == "cpu") "covariate QR"), memory_retries = memory_retries,
            mode = mode, seed = opt$seed, n_perm = opt$n_perm, fixed_permutations = !is.null(opt$fixed_permutations),
            sample_ids = input$sample_ids, do_rint = do_rint, min_snps = min_snps,
-           reused_discovery = !is.null(saved), replayed_marginal = replay_marginal,
+           paired_phenotypes = input$paired$phenotypes, reused_discovery = !is.null(saved), replayed_marginal = replay_marginal,
            fdr = opt$fdr, pi0 = pi0, selection_p = opt$selection_p, gene_thresholds = opt$gene_thresholds)), selection)
 }

@@ -50,7 +50,10 @@ for a phenotype (default 20)}
 \item{torch_args}{Named options for nominal, permutation and interaction R
 torch scans. Permutation and interaction default to the supplied phenotype
 scale and a one-variant window minimum. Use \code{run_conditional_qtl()}
-for independent mapping. See that function for the full torch options.}
+for independent mapping. See that function for the full torch options.
+Set paired_covariates to a bigPheno with one numeric adjustment column per
+phenotype. Sample and phenotype IDs match the scan by name. Phenotypes
+without a paired column use the shared design.}
 
 \item{fastqtl_args}{Named arguments for \code{fastqtl_cis()} overriding inherited
 settings.}

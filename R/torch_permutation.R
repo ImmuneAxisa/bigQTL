@@ -107,6 +107,7 @@ torchqtl_perm_scan <- function(input, i, C = input$C, orders,
       any(excluded < 1L | excluded > length(input$variant_ids))) stop("excluded must contain genotype column indices")
   device <- torchqtl_device(device, dtype)
   projection <- torchqtl_residualizer(C, length(input$sample_ids), dtype, device)
+  paired_qr <- torchqtl_paired_qr(input, i, C)
   n <- length(input$sample_ids)
   # Scratch accounting includes decoded host matrices, tensor copies,
   # normalized rows, shuffled values, and V-by-B products. Q, C and the B-vector
@@ -136,7 +137,12 @@ torchqtl_perm_scan <- function(input, i, C = input$C, orders,
         tile_y <- if (is.null(y)) tile$Y else y
         if (is.null(y) && do_rint) tile_y[] <- rint(as.numeric(tile_y))
         G <- torchqtl_impute_tile(tile, dtype, device)
-        fit <- torchqtl_nominal(G, tile_y, dtype = dtype, device = device, residualizer = projection)
+        if (!is.null(paired_qr)) {
+          G[!torchqtl_paired_estimable(G, paired_qr), ] <- 0
+        }
+        observed_y <- tile_y
+        if (!is.null(paired_qr) && !torchqtl_paired_estimable(tile_y, paired_qr)) observed_y[] <- 0
+        fit <- torchqtl_nominal(G, observed_y, dtype = dtype, device = device, residualizer = projection)
         omitted <- tile$variant_indices %in% excluded
         usable <- which(fit$valid_genotype & !omitted)
         null <- NULL

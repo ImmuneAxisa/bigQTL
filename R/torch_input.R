@@ -4,7 +4,7 @@
 # have G[variant, sample], Y[phenotype, sample], and C[sample, covariate].
 # Keep the raw design here so the kernel owns centering and residualization.
 torchqtl_prepare_input <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
-                                   cis_window = 1e6) {
+                                   cis_window = 1e6, paired_covariates = NULL) {
   fastqtl_scalar(cis_window, "cis_window", 0)
   geno <- bigsnp$genotypes
   pheno <- bigpheno$pheno
@@ -41,6 +41,22 @@ torchqtl_prepare_input <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
   }
   phenos <- fastqtl_ids(pheno_coord$pheno_name, nrow(pheno_coord), "coordinate phenotype IDs")
   p_cols <- fastqtl_match(phenos, p_names, "phenotype columns")
+  paired <- NULL
+  if (!is.null(paired_covariates)) {
+    if (!inherits(paired_covariates, "bigPheno") || !inherits(paired_covariates$pheno, "FBM"))
+      stop("paired_covariates must be a bigPheno object backed by an FBM", call. = FALSE)
+    fbm <- paired_covariates$pheno
+    sample_ids <- fastqtl_ids(paired_covariates$rowData$sample_name, nrow(fbm),
+                              "paired covariate sample IDs")
+    phenotype_ids <- fastqtl_ids(paired_covariates$colData$pheno_name, ncol(fbm),
+                                 "paired covariate phenotype IDs")
+    fastqtl_match(phenotype_ids, p_names, "phenotype columns")
+    columns <- match(phenos, phenotype_ids)
+    if (any(!is.na(columns)) && nrow(covariates) <= ncol(covariates) + 3L)
+      stop("paired covariates leave no residual degrees of freedom for association", call. = FALSE)
+    paired <- list(fbm = fbm, rows = fastqtl_match(ids, sample_ids, "paired covariate samples"),
+                   columns = columns, phenotypes = phenos[!is.na(columns)])
+  }
   starts <- fastqtl_positions(pheno_coord$start, length(phenos), "phenotype start")
   ends <- fastqtl_positions(pheno_coord$end, length(phenos), "phenotype end")
   if (any(starts > ends)) stop("phenotype start must be at or before end", call. = FALSE)
@@ -51,8 +67,35 @@ torchqtl_prepare_input <- function(bigpheno, bigsnp, pheno_coord, design = NULL,
   structure(list(
     geno = geno, pheno = pheno, sample_ids = ids, g_rows = g_rows, p_rows = p_rows,
     phenotype_ids = phenos, phenotype_columns = p_cols, variant_ids = snp_ids,
-    positions = positions, chromosomes = p_chr, C = covariates, windows = windows
+    positions = positions, chromosomes = p_chr, C = covariates, paired = paired, windows = windows
   ), class = "torchqtl_input")
+}
+
+# Decode only the adjustment vector for the current phenotype.
+torchqtl_phenotype_design <- function(input, i) {
+  paired <- input$paired
+  if (is.null(paired) || is.na(paired$columns[i])) return(input$C)
+  values <- paired$fbm[paired$rows, paired$columns[i]]
+  if (any(!is.finite(values)))
+    stop("Nonfinite paired covariate for phenotype ", input$phenotype_ids[i], call. = FALSE)
+  cbind(input$C, paired_covariate = values)
+}
+
+# Detect exact aliases in paired fits before the device normalizes residuals.
+# A paired column can itself be a cis dosage, including one in the scan window.
+torchqtl_paired_qr <- function(input, i, C) {
+  if (is.null(input$paired) || is.na(input$paired$columns[i])) return(NULL)
+  centered <- sweep(C, 2L, colMeans(C), "-")
+  norms <- sqrt(colSums(centered^2))
+  norms[norms == 0] <- 1
+  design <- cbind(1, sweep(centered, 2L, norms, "/"))
+  qr(design, tol = 1e-10)
+}
+
+torchqtl_paired_estimable <- function(rows, paired_qr) {
+  centered <- t(rows - rowMeans(rows))
+  residual <- qr.resid(paired_qr, centered)
+  colSums(residual^2) > 1e-20 * colSums(centered^2)
 }
 
 torchqtl_input_design <- function(design) {

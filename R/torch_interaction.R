@@ -108,7 +108,7 @@ torchqtl_exposure <- function(exposure, sample_ids) {
   exposure
 }
 
-torchqtl_interaction_tile <- function(input, i, offset, limit, opt, candidates, projection, exposure, half, do_rint) {
+torchqtl_interaction_tile <- function(input, i, offset, limit, opt, candidates, projection, exposure, half, do_rint, paired_qr = NULL) {
   J <- ncol(exposure)
   tile <- torchqtl_read_tile(input, i, offset, limit, opt$block_bytes, candidates = candidates)
   if (!nrow(tile$G)) return(list(next_offset = tile$next_offset, G = tile$G, fit = NULL))
@@ -116,6 +116,7 @@ torchqtl_interaction_tile <- function(input, i, offset, limit, opt, candidates, 
   # Evaluate the upstream half-sample allele gate in the inference dtype.
   constant <- apply(G, 1L, function(g) all(g == 0) || all(g == 1) || all(g == 2))
   keep <- !constant
+  if (!is.null(paired_qr)) keep <- keep & torchqtl_paired_estimable(G, paired_qr)
   if (J == 1L && opt$maf_threshold_interaction > 0) {
     tensor <- torch::torch_tensor(G, dtype = projection$tensor_dtype, device = opt$device)
     for (group in list(which(half), which(!half))) {
@@ -127,6 +128,7 @@ torchqtl_interaction_tile <- function(input, i, offset, limit, opt, candidates, 
   if (!nrow(G)) return(list(next_offset = tile$next_offset, G = G, fit = NULL))
   y <- tile$Y
   if (do_rint) y[] <- rint(as.numeric(y))
+  if (!is.null(paired_qr) && !torchqtl_paired_estimable(y, paired_qr)) y[] <- 0
   fit <- tryCatch(torchqtl_interaction_nominal(G, y, exposure, dtype = opt$dtype,
                            device = opt$device, residualizer = projection), error = function(error) {
     stop("interaction fit for ", input$phenotype_ids[i], ": ", conditionMessage(error), call. = FALSE)
@@ -146,7 +148,7 @@ torchqtl_interaction_template <- function() {
 torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
                                  do_rint, min_snps, output_dir, verbose, options) {
   defaults <- list(exposure = NULL, device = "cpu", dtype = "float32", block_variants = 128L,
-                    block_bytes = 64 * 1024^2, maf_threshold_interaction = 0.05)
+                    block_bytes = 64 * 1024^2, maf_threshold_interaction = 0.05, paired_covariates = NULL)
   if (!is.list(options) || length(names(options)) != length(options) || anyDuplicated(names(options)) ||
       any(!names(options) %in% names(defaults))) stop("Invalid interaction torch_args")
   defaults[names(options)] <- options
@@ -158,14 +160,19 @@ torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_wind
   fastqtl_scalar(opt$maf_threshold_interaction, "maf_threshold_interaction", 0, maximum = 0.5)
   fastqtl_scalar(min_snps, "min_snps", 1, integer = TRUE)
   if (!is.logical(do_rint) || length(do_rint) != 1L || is.na(do_rint)) stop("Invalid do_rint")
-  input <- torchqtl_prepare_input(bigpheno, bigsnp, pheno_coord, design, cis_window)
+  input <- torchqtl_prepare_input(bigpheno, bigsnp, pheno_coord, design, cis_window, opt$paired_covariates)
   exposure <- torchqtl_exposure(opt$exposure, input$sample_ids)
   J <- ncol(exposure)
   combined <- cbind(1, input$C, exposure)
   if (qr(combined)$rank != ncol(combined)) stop("exposures and base covariates must form a full-rank design")
   projection <- torchqtl_residualizer(input$C, length(input$sample_ids), opt$dtype, opt$device, column_major = TRUE)
-  df <- projection$df - 2L * J
-  if (df <= 0L) stop("interaction terms leave no residual association degrees of freedom")
+  base_df <- projection$df - 2L * J
+  df <- base_df
+  if (length(input$paired$phenotypes)) {
+    df <- stats::setNames(base_df - as.integer(!is.na(input$paired$columns)), input$phenotype_ids)
+  }
+  if (any(df <= 0L)) stop("interaction terms leave no residual association degrees of freedom")
+  qr_device <- projection$qr_device
   half <- rep(TRUE, nrow(exposure))
   half[order(exposure[, 1L], method = "radix")[seq_len(nrow(exposure) %/% 2L)]] <- FALSE
   # Host decoding, raw products, projected products, X and solver buffers all
@@ -181,6 +188,17 @@ torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_wind
   retries <- 0L
   for (i in seq_along(input$phenotype_ids)) {
     if (verbose) message("Torch interaction scan: ", input$phenotype_ids[i])
+    C <- torchqtl_phenotype_design(input, i)
+    paired_qr <- torchqtl_paired_qr(input, i, C)
+    model <- projection
+    if (!is.null(paired_qr)) {
+      combined <- cbind(1, C, exposure)
+      if (qr(combined)$rank != ncol(combined))
+        stop("Exposures and paired design must be full rank for phenotype ", input$phenotype_ids[i])
+      model <- torchqtl_residualizer(C, length(input$sample_ids), opt$dtype, opt$device, column_major = TRUE)
+      qr_device <- unique(c(qr_device, model$qr_device))
+    }
+    model_df <- model$df - 2L * J
     candidates <- torchqtl_window_indices(input, i)
     offset <- 1L
     best <- -Inf
@@ -188,7 +206,7 @@ torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_wind
     tested <- 0L
     while (length(candidates) >= min_snps && offset <= length(candidates)) {
       attempt <- torchqtl_retry_tile(function(limit) {
-        torchqtl_interaction_tile(input, i, offset, limit, opt, candidates, projection, exposure, half, do_rint)
+        torchqtl_interaction_tile(input, i, offset, limit, opt, candidates, model, exposure, half, do_rint, paired_qr)
       }, tile_limit)
       tile_limit <- attempt$limit
       retries <- retries + attempt$retries
@@ -207,7 +225,7 @@ torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_wind
                            se = as.numeric(t(fit$se[, , 1L, drop = TRUE])),
                            t_stat = as.numeric(t(fit$t_stat[, , 1L, drop = TRUE])),
                            pvalue = as.numeric(t(fit$pvalue[, , 1L, drop = TRUE])),
-                           df = as.integer(df), step = 0L, analysis = "interaction", indep = NA_integer_,
+                           df = as.integer(model_df), step = 0L, analysis = "interaction", indep = NA_integer_,
                            conditioning_snps = "", stringsAsFactors = FALSE)
       score <- apply(abs(fit$t_stat[, seq.int(2L + J, 1L + 2L * J), 1L, drop = FALSE]), 1L, max)
       tested <- tested + sum(!is.na(score))
@@ -224,7 +242,7 @@ torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_wind
       lead <- torchqtl_interaction_template()[NA_integer_, , drop = FALSE]
       lead$pheno <- input$phenotype_ids[i]
       lead$chromosome <- input$chromosomes[i]
-      lead$df <- as.integer(df)
+      lead$df <- as.integer(model_df)
     }
     lead$n_cis <- length(candidates)
     lead$n_tested <- tested
@@ -238,8 +256,8 @@ torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_wind
   tables <- torchqtl_output_finish(output, list(interaction = rows),
                                   list(interaction = torchqtl_interaction_template()))
   c(tables, list(lead = lead, metadata = list(engine = "torch", mode = "interaction", device = opt$device,
-       dtype = opt$dtype, qr_device = projection$qr_device, df = df, exposure_names = colnames(exposure),
+       dtype = opt$dtype, qr_device = qr_device, df = df, paired_phenotypes = input$paired$phenotypes, exposure_names = colnames(exposure),
        maf_threshold_interaction = opt$maf_threshold_interaction,
-       host_operations = unique(c(paste0("qr:", projection$qr_device), "tstat:cpu", "pvalue:cpu", operations)),
+       host_operations = unique(c(paste0("qr:", qr_device), "tstat:cpu", "pvalue:cpu", operations)),
        memory_retries = retries, block_variants = as.integer(tile_limit), sample_ids = input$sample_ids)))
 }
