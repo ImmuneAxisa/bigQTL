@@ -101,6 +101,13 @@ The recorded CPU comparison is in `geuvadis-discovery-comparison-128.json`.
 Both implementations selected the same 212 genes and all 367 gene/rank/variant
 tuples. These results use 128 permutations per phenotype.
 
+The [interactive-workflow CPU smoke report](geuvadis-discovery-fidelity-smoke.json)
+uses the same 301 phenotypes with a 100 kb window and 32 permutations. It
+matched 221 discoveries and all 422 independent calls. To repeat that
+profile, add `--window 100000` to preparation, use the resulting
+`genes-301-window-100000` directory, and set `--permutations 32`.
+
+
 ## Permutation memory scaling
 
 From the repository root, run each workload in a separate process. On Linux
