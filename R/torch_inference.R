@@ -4,7 +4,7 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
                                do_rint, min_snps, output_dir, verbose, mode, options) {
   defaults <- list(n_perm = 10000L, seed = 1L, fixed_permutations = NULL,
                    perm_batch = 128L, block_variants = 128L, block_bytes = 64 * 1024^2,
-                   dtype = "float32", fdr = 0.05, lambda = NULL, gene_thresholds = NULL,
+                   dtype = "float32", device = "cpu", fdr = 0.05, lambda = NULL, gene_thresholds = NULL,
                    selection_p = "beta", subset = NULL, discovery = NULL, return_nominal = TRUE)
   if (!is.list(options) || length(names(options)) != length(options) ||
       anyDuplicated(names(options)) || any(!names(options) %in% names(defaults))) {
@@ -21,6 +21,7 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
   fastqtl_scalar(min_snps, "min_snps", 1, integer = TRUE)
   fastqtl_scalar(opt$fdr, "fdr", 0, maximum = 1)
   opt$dtype <- match.arg(opt$dtype, c("float32", "float64"))
+  opt$device <- torchqtl_device(opt$device, opt$dtype)
   opt$selection_p <- match.arg(opt$selection_p, c("beta", "empirical", "nominal"))
   for (flag in list(do_rint, opt$return_nominal))
     if (!is.logical(flag) || length(flag) != 1L || is.na(flag)) stop("Expected a single logical flag")
@@ -51,10 +52,13 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
          if (inherits(fbm, "FBM.code256")) fbm$code256)
   }
   if (!requireNamespace("digest", quietly = TRUE)) stop("Install digest for torch discovery provenance")
-  signature <- digest::digest(list(backing(input$geno), backing(input$pheno), bigsnp$map,
+  provenance <- list(backing(input$geno), backing(input$pheno), bigsnp$map,
     pheno_coord, input$sample_ids, input$g_rows, input$p_rows, input$phenotype_columns,
     input$C, opt$dtype, do_rint, min_snps, cis_window, opt$n_perm, opt$seed,
-    opt$fixed_permutations, opt$fdr, opt$lambda), algo = "sha256")
+    opt$fixed_permutations, opt$fdr, opt$lambda)
+  # The original CPU-only release saved this exact list of model inputs.
+  if (opt$device != "cpu") provenance$device <- opt$device
+  signature <- digest::digest(provenance, algo = "sha256")
   saved <- opt$discovery
   if (!is.null(saved) && (mode != "independent" || !is.null(opt$gene_thresholds) ||
       !is.list(saved) || !isTRUE(saved$global_discovery) ||
@@ -75,15 +79,35 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
     output <- fastqtl_output_open(staging, "torch")
   }
   parts <- list(stepwise = list(), allbutone = list())
+  memory_retries <- 0L
+  variant_limit <- opt$block_variants
+  batch_limit <- opt$perm_batch
+  qr_device <- opt$device
   scan <- function(i, conditioning_indices = integer(), analysis = "stepwise", rank = 1L) {
     gene <- input$phenotype_ids[i]
     if (verbose) message("Torch ", analysis, " scan for ", gene, " (rank ", rank, ")")
     C <- input$C
     if (length(conditioning_indices)) {
-      tile <- torchqtl_read_tile(input, i, candidates = conditioning_indices,
-                                 block_variants = length(conditioning_indices),
-                                 block_bytes = max(opt$block_bytes, 64 * length(input$sample_ids) * length(conditioning_indices)))
-      C <- cbind(C, t(torchqtl_impute_tile(tile, opt$dtype)))
+      # The current model needs all selected columns, but decoding and
+      # device imputation share the same bounded scratch budget as a scan.
+      n <- length(input$sample_ids)
+      dosages <- matrix(NA_real_, nrow = n, ncol = length(conditioning_indices))
+      limit <- min(variant_limit, max(1, floor(opt$block_bytes / (256 * n))))
+      offset <- 1L
+      while (offset <= length(conditioning_indices)) {
+        attempt <- torchqtl_retry_tile(function(width) {
+          tile <- torchqtl_read_tile(input, i, offset, width, opt$block_bytes,
+                                     candidates = conditioning_indices)
+          if (nrow(tile$excluded)) stop("A selected conditioning variant became ineligible")
+          torchqtl_impute_tile(tile, opt$dtype, opt$device)
+        }, min(limit, length(conditioning_indices) - offset + 1L))
+        limit <- attempt$limit
+        memory_retries <<- memory_retries + attempt$retries
+        last <- offset + nrow(attempt$value) - 1L
+        dosages[, offset:last] <- t(attempt$value)
+        offset <- last + 1L
+      }
+      C <- cbind(C, dosages)
     }
     emit <- function(batch) {
       batch$pheno <- gene
@@ -106,9 +130,14 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
                       fit_status = "unavailable", stringsAsFactors = FALSE)
     if (n_cis < min_snps) return(row)
     if (row$df <= 0L) { row$status <- "no_residual_df"; return(row) }
-    fit <- torchqtl_perm_scan(input, i, C, orders, opt$block_variants, opt$block_bytes,
-                              opt$perm_batch, opt$dtype, do_rint,
-                              emit = if (opt$return_nominal) emit, excluded = conditioning_indices)
+    fit <- torchqtl_perm_scan(input, i, C, orders, variant_limit, opt$block_bytes,
+                              batch_limit, opt$dtype, do_rint,
+                              emit = if (opt$return_nominal) emit, excluded = conditioning_indices,
+                              device = opt$device)
+    variant_limit <<- fit$block_variants
+    batch_limit <<- fit$perm_batch
+    if (ncol(C)) qr_device <<- fit$qr_device
+    memory_retries <<- memory_retries + fit$memory_retries
     fields <- c("r", "beta", "se", "pvalue", "df", "n_tested", "status")
     row[fields] <- fit[fields]
     if (is.na(fit$lead) || fit$status != "ok") return(row)
@@ -159,7 +188,10 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
   c(list(stepwise = result_rows("stepwise"), allbutone = if (mode == "independent") result_rows("allbutone"),
          stepwise_dir = if (!is.null(root)) file.path(root, "stepwise"),
          allbutone_dir = if (!is.null(root) && mode == "independent") file.path(root, "allbutone"),
-         lead = discovery, discovery = persisted, metadata = list(engine = "torch", device = "cpu", dtype = opt$dtype,
+         lead = discovery, discovery = persisted, metadata = list(engine = "torch", device = opt$device, dtype = opt$dtype,
+           qr_device = qr_device, block_variants = variant_limit, perm_batch = batch_limit,
+           host_operations = c("distribution tails", "beta calibration", "q-values",
+                                if (opt$device == "mps" && qr_device == "cpu") "covariate QR"), memory_retries = memory_retries,
            mode = mode, seed = opt$seed, n_perm = opt$n_perm, fixed_permutations = !is.null(opt$fixed_permutations),
            sample_ids = input$sample_ids, do_rint = do_rint, min_snps = min_snps,
            fdr = opt$fdr, pi0 = pi0, selection_p = opt$selection_p, gene_thresholds = opt$gene_thresholds)), selection)

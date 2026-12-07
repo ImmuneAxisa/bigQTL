@@ -100,3 +100,93 @@ Rscript benchmarks/tensorqtl/compare_discovery.R \
 The recorded CPU comparison is in `geuvadis-discovery-comparison-128.json`.
 Both implementations selected the same 212 genes and all 367 gene/rank/variant
 tuples. These results use 128 permutations per phenotype.
+
+## Permutation memory scaling
+
+From the repository root, run each workload in a separate process. On Linux
+the included sampler measures resident memory for the process and descendants.
+The fixture has 256 samples and four phenotypes sharing a cis window. It holds
+the scratch budget at 4 MiB while varying either SNPs or permutations. All
+three runs selected caps of 64 variants and 120 permutations per tile with
+zero allocation retries. The
+script checks that every phenotype tested every SNP and has a finite empirical
+p-value.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+python benchmarks/profile_rss.py Rscript benchmarks/tensorqtl/memory_scaling.R cpu 256 32
+python benchmarks/profile_rss.py Rscript benchmarks/tensorqtl/memory_scaling.R cpu 2048 32
+python benchmarks/profile_rss.py Rscript benchmarks/tensorqtl/memory_scaling.R cpu 256 256
+```
+
+| Variants | Permutations | Sampled peak CPU RSS (MiB) |
+| ---: | ---: | ---: |
+| 256 | 32 | 595 |
+| 2048 | 32 | 642 |
+| 256 | 256 | 603 |
+
+Measured with R 4.5.3 and R torch 0.17 on Linux. RSS includes R, libtorch,
+FBM pages and output objects. The scratch budget controls tile dimensions.
+These measurements cover the fixture sizes above. Device memory requires a
+device-specific profiler.
+
+## Joint cis interaction scans
+
+The eight-gene GEUVADIS comparison uses 445 samples and their prepared
+covariates. It fits PC1, a binary indicator for PC1 above its median, and PC1
+and PC2 jointly. Each fit removes the original exposure PCs from the covariate
+matrix. The Python generator calls the pinned release's mean imputation,
+interaction MAF filter and joint regression routines. It applies the release's
+cis windows, stable rank-half split and maximum absolute interaction t rule.
+The GEUVADIS data and generated per-term tables stay in the run directory.
+
+```sh
+prepared=/tmp/bigqtl-geuvadis/genes-8-window-1000000
+reference=/tmp/geuvadis-interaction-reference
+/tmp/tensorqtl-reference-env/bin/python benchmarks/tensorqtl/generate_interaction_reference.py \
+  --source /tmp/tensorqtl-reference-source --prepared-dir "$prepared" --output "$reference"
+Rscript benchmarks/tensorqtl/compare_interaction.R "$prepared" "$reference" /tmp/interaction-cpu.json cpu
+```
+
+On an enabled CUDA or Apple Metal host, reuse the same prepared data and
+reference, and run the matching command. Each report requires a fresh path.
+
+```sh
+Rscript benchmarks/tensorqtl/compare_interaction.R "$prepared" "$reference" /tmp/interaction-cuda.json cuda
+Rscript benchmarks/tensorqtl/compare_interaction.R "$prepared" "$reference" /tmp/interaction-mps.json mps
+```
+
+The comparison verifies file hashes and calls `marginalQTL()` with the torch
+interaction backend. It matches every phenotype, variant, model term and
+exposure by name, checks df and lead SNPs, and compares signed beta, SE, t and
+two-sided p-values on the negative log10 scale. The report counts strict
+fixture tolerance excursions and identifies the worst normalized error for
+each statistic. The script returns a nonzero exit status for a failed panel.
+
+The lead check reports exact SNP matches separately. It accepts a different
+lead only when the two SNPs have identical input dosages and their scores
+are within tolerance in both implementations. This covers the GEUVADIS
+binary-exposure tie where the release gives the pair scores one float32 step
+apart. The scan chooses the first variant in input order on an exact tie.
+
+The recorded [CPU comparison](geuvadis-interaction-comparison.json) covers
+520,765 keyed terms and all 24 phenotype-by-panel leads. All term statistics
+met the fixture tolerances. There were 23 exact lead matches and one
+dosage-equivalent lead. The three scans took 45 seconds in total with a
+sampled process peak of 837 MiB, including reference comparison and
+in-memory output.
+
+## Accelerator smoke tests
+
+Run the public nominal, permutation, independent and interaction smoke
+tests on a machine with a CUDA- or MPS-enabled R torch installation.
+
+```sh
+Rscript -e 'testthat::test_local(".", filter = "torch-(device|hardware|interaction|retry)")'
+```
+
+Check the skip summary for the requested device. For the GEUVADIS interaction
+run above, the report includes wall time, effective tile width, retry count
+and host operations. Capture process RSS and device memory separately using the
+target platform's profiler. CUDA and Apple MPS execution and the 64 GB target
+remain pending real-hardware verification.

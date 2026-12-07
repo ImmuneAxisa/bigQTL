@@ -16,11 +16,12 @@ torchqtl_dense_matrix <- function(x, name) {
 # matrix contains raw numeric columns and excludes the intercept. As in
 # tensorQTL, centering accounts for the intercept and df also reserves the SNP.
 torchqtl_residualizer <- function(covariates, n_samples, dtype = "float32",
-                                    device = "cpu") {
+                                    device = "cpu", column_major = FALSE) {
   if (!requireNamespace("torch", quietly = TRUE)) {
     stop("the torch package is required for the torch engine", call. = FALSE)
   }
   dtype <- match.arg(dtype, c("float32", "float64"))
+  device <- torchqtl_device(device, dtype)
   if (length(n_samples) != 1L || !is.finite(n_samples) ||
       n_samples < 3L || n_samples != as.integer(n_samples)) {
     stop("n_samples must be an integer of at least three", call. = FALSE)
@@ -42,16 +43,25 @@ torchqtl_residualizer <- function(covariates, n_samples, dtype = "float32",
     }
   }
   tensor_dtype <- if (dtype == "float32") torch::torch_float32() else torch::torch_float64()
+  # MPS lacks reduced QR. Build the small basis explicitly on CPU and transfer
+  # it once, recording the host boundary for run metadata.
+  qr_device <- if (device == "mps" && n_covariates > 0L) "cpu" else device
   projection <- torch::with_no_grad({
-    C <- torch::torch_tensor(covariates, dtype = tensor_dtype, device = device)
+    # The interaction reference reads pandas covariates in column-major order.
+    # Preserve that stride for the float32 reduction before QR.
+    C <- if (column_major && n_covariates > 0L) {
+      torch::torch_tensor(t(covariates), dtype = tensor_dtype, device = qr_device)$t()
+    } else {
+      torch::torch_tensor(covariates, dtype = tensor_dtype, device = qr_device)
+    }
     if (n_covariates == 0L) {
       C
     } else {
-      torch::linalg_qr(C - C$mean(dim = 1L, keepdim = TRUE), mode = "reduced")[[1L]]
+      torch::linalg_qr(C - C$mean(dim = 1L, keepdim = TRUE), mode = "reduced")[[1L]]$to(device = device)
     }
   })
   structure(list(Q = projection, df = df, n_samples = n_samples, n_covariates = n_covariates,
-                 dtype = dtype, tensor_dtype = tensor_dtype, device = device),
+                 dtype = dtype, tensor_dtype = tensor_dtype, device = device, qr_device = qr_device),
             class = "torchqtl_residualizer")
 }
 
@@ -65,6 +75,7 @@ torchqtl_residualize <- function(M, residualizer) {
 
 torchqtl_nominal <- function(G, Y, covariates = NULL, dtype = "float32", device = "cpu",
                              residualizer = NULL) {
+  device <- torchqtl_device(device, dtype)
   G <- torchqtl_dense_matrix(G, "G")
   Y <- torchqtl_dense_matrix(Y, "Y")
   if (ncol(G) != ncol(Y)) stop("G and Y must have the same sample columns", call. = FALSE)

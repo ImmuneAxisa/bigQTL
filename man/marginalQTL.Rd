@@ -45,9 +45,14 @@ for a phenotype (default 20)}
 
 \item{verbose}{Logical; print per-phenotype progress messages (default FALSE)}
 
-\item{engine}{Choose native FastQTL, legacy R, or CPU torch scans.}
+\item{engine}{Choose native FastQTL, legacy R, or R torch scans.}
 
-\item{torch_args}{Named options for CPU torch scans. Modes are nominal, permutation and independent.
+\item{torch_args}{Named options for R torch scans. Modes are nominal, permutation, independent and interaction.
+Interaction mode requires exposure, a sample-named numeric vector or a matrix with
+sample row names and exposure column names. maf_threshold_interaction sets the
+single-exposure within-half MAF cutoff (default 0.05). device accepts cpu
+(default), cuda, cuda:N, mps or auto. Apple MPS requires float32. On CUDA and MPS,
+device_block_bytes optionally caps scratch tiles below the host block_bytes budget.
 Independent mapping uses a 0.05 discovery FDR and 10000 permutations by default.
 Set n_perm and seed, or supply fixed_permutations (one aligned one-based permutation
 per column). Set block_variants, block_bytes and perm_batch to control batching.

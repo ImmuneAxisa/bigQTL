@@ -1,19 +1,26 @@
-# CPU nominal workflow shared by the public marginal and high-level wrappers.
+# Nominal workflow shared by the public marginal and high-level wrappers.
 torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
                           do_rint, min_snps, output_dir, verbose, options) {
-  defaults <- list(block_variants = 128L, block_bytes = 64 * 1024^2, dtype = "float32")
+  defaults <- list(block_variants = 128L, block_bytes = 64 * 1024^2, dtype = "float32", device = "cpu")
   if (!is.list(options) || length(names(options)) != length(options) ||
       anyDuplicated(names(options)) || any(!names(options) %in% names(defaults))) {
-    stop("torch_args must be a named list of block_variants, block_bytes or dtype")
+    stop("torch_args must be a named list of block_variants, block_bytes, dtype or device")
   }
   defaults[names(options)] <- options
   dtype <- match.arg(defaults$dtype, c("float32", "float64"))
+  device <- torchqtl_device(defaults$device, dtype)
   fastqtl_scalar(defaults$block_variants, "block_variants", 1, integer = TRUE)
   fastqtl_scalar(defaults$block_bytes, "block_bytes", 1)
   fastqtl_scalar(min_snps, "min_snps", 1, integer = TRUE)
   if (!is.logical(do_rint) || length(do_rint) != 1L || is.na(do_rint)) stop("Invalid do_rint")
   input <- torchqtl_prepare_input(bigpheno, bigsnp, pheno_coord, design, cis_window)
-  projection <- torchqtl_residualizer(input$C, length(input$sample_ids), dtype)
+  projection <- torchqtl_residualizer(input$C, length(input$sample_ids), dtype, device)
+  # Include decoded host doubles, inference copies, normalized tensors and
+  # regression output. Resident covariates and Arrow output are separate.
+  variant_limit <- min(defaults$block_variants,
+                        floor(defaults$block_bytes / (256 * length(input$sample_ids))))
+  if (variant_limit < 1L) stop("block_bytes cannot hold one nominal variant")
+  memory_retries <- 0L
   output <- NULL
   if (!is.null(output_dir)) {
     output <- fastqtl_output_open(output_dir, "torch")
@@ -44,16 +51,24 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
     offset <- 1L
     y <- NULL
     while (length(candidates) >= min_snps && offset <= length(candidates)) {
-      tile <- torchqtl_read_tile(input, i, offset, defaults$block_variants,
-                                 defaults$block_bytes, candidates = candidates)
+      attempt <- torchqtl_retry_tile(function(limit) {
+        tile <- torchqtl_read_tile(input, i, offset, limit,
+                                   defaults$block_bytes, candidates = candidates)
+        if (!nrow(tile$G)) return(list(tile = tile))
+        tile_y <- if (is.null(y)) tile$Y else y
+        if (is.null(y) && do_rint) tile_y[] <- rint(as.numeric(tile_y))
+        G <- torchqtl_impute_tile(tile, dtype, device)
+        fit <- torchqtl_nominal(G, tile_y, dtype = dtype, device = device, residualizer = projection)
+        list(tile = tile, G = G, y = tile_y, fit = fit)
+      }, variant_limit)
+      variant_limit <- attempt$limit
+      memory_retries <- memory_retries + attempt$retries
+      tile <- attempt$value$tile
       offset <- tile$next_offset
       if (!nrow(tile$G)) next
-      if (is.null(y)) {
-        y <- tile$Y
-        if (do_rint) y[] <- rint(as.numeric(y))
-      }
-      G <- torchqtl_impute_tile(tile, dtype)
-      fit <- torchqtl_nominal(G, y, dtype = dtype, residualizer = projection)
+      y <- attempt$value$y
+      G <- attempt$value$G
+      fit <- attempt$value$fit
       batch <- data.frame(pheno = gene, chromosome = chr, snp = rownames(G),
                           beta = as.numeric(fit$beta), se = as.numeric(fit$se),
                           t_stat = as.numeric(fit$t_stat), pvalue = as.numeric(fit$pvalue),
@@ -89,21 +104,22 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
   }
   complete <- TRUE
   list(stepwise = nominal, allbutone = NULL, stepwise_dir = stepwise_dir, allbutone_dir = NULL,
-       lead = lead, metadata = list(engine = "torch", device = "cpu", dtype = dtype,
+       lead = lead, metadata = list(engine = "torch", device = device, dtype = dtype,
+       qr_device = projection$qr_device, memory_retries = memory_retries, block_variants = variant_limit,
        do_rint = do_rint, min_snps = min_snps, sample_ids = input$sample_ids, df = projection$df))
 }
 
 # Preserve the inference dtype during the upstream sentinel-sum imputation.
-torchqtl_impute_tile <- function(tile, dtype) {
+torchqtl_impute_tile <- function(tile, dtype, device = "cpu") {
   tensor_dtype <- if (dtype == "float32") torch::torch_float32() else torch::torch_float64()
   G <- tile$G
   if (any(tile$missing_mask)) {
     # Repeat upstream's sentinel-sum imputation in the inference dtype.
     G[tile$missing_mask] <- -9
-    g <- torch::torch_tensor(G, dtype = tensor_dtype)
+    g <- torch::torch_tensor(G, dtype = tensor_dtype, device = device)
     count <- rowSums(tile$missing_mask)
-    b <- torch::torch_tensor(count, dtype = tensor_dtype)
-    mu <- as.numeric(as.array((g$sum(dim = 2L) + 9 * b) / (ncol(G) - b)))
+    b <- torch::torch_tensor(count, dtype = tensor_dtype, device = device)
+    mu <- as.numeric(as.array(((g$sum(dim = 2L) + 9 * b) / (ncol(G) - b))$cpu()))
     G[tile$missing_mask] <- mu[row(G)[tile$missing_mask]]
   }
   G

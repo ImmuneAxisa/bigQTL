@@ -25,8 +25,13 @@
 #' @param output_dir Directory for Parquet output (default "./qtl_results")
 #' @param verbose Logical; print per-phenotype progress messages (default FALSE).
 #'   Abnormal events (e.g. sd=0, no cis-SNPs) are always emitted as warnings.
-#' @param engine Choose native joint scans (default), legacy R, or CPU torch scans.
-#' @param torch_args Named options for CPU torch scans. Modes are nominal, permutation and independent.
+#' @param engine Choose native joint scans (default), legacy R, or R torch scans.
+#' @param torch_args Named options for R torch scans. Modes are nominal, permutation, independent and interaction.
+#'   Interaction mode requires exposure, a sample-named numeric vector or a matrix with
+#'   sample row names and exposure column names. maf_threshold_interaction sets the
+#'   single-exposure within-half MAF cutoff (default 0.05). device accepts cpu
+#'   (default), cuda, cuda:N, mps or auto. Apple MPS requires float32. On CUDA and MPS,
+#'   device_block_bytes optionally caps scratch tiles below the host block_bytes budget.
 #'   Independent mapping uses a 0.05 discovery FDR and 10000 permutations by default.
 #'   Set n_perm and seed, or supply fixed_permutations (one aligned one-based permutation
 #'   per column). Set block_variants, block_bytes and perm_batch to control batching.
@@ -66,9 +71,15 @@ run_conditional_qtl <- function(
   engine <- match.arg(engine)
   if (engine == "torch") {
     if (length(fastqtl_args)) stop("Use torch_args with the torch engine")
+    if (!is.list(torch_args) || length(names(torch_args)) != length(torch_args) ||
+        anyDuplicated(names(torch_args)) || any(!nzchar(names(torch_args))))
+      stop("torch_args must be a named list of unique options")
+    dtype <- if (is.null(torch_args$dtype)) "float32" else
+      match.arg(torch_args$dtype, c("float32", "float64"))
+    torch_args$device <- torchqtl_device(torch_args[["device"]], dtype)
     default_mode <- if (do_conditioning) "independent" else "nominal"
     mode <- if (is.null(torch_args$mode)) default_mode else
-      match.arg(torch_args$mode, c("nominal", "permutation", "independent"))
+      match.arg(torch_args$mode, c("nominal", "permutation", "independent", "interaction"))
     if ((!missing(do_allbutone) && do_allbutone || permute_conditioning) && mode != "independent")
       stop("Conditional fits require independent mode")
     if (!missing(do_conditioning) && do_conditioning && mode != "independent")
@@ -78,15 +89,25 @@ run_conditional_qtl <- function(
       stop("For torch independent mapping use fdr or gene_thresholds in torch_args")
     if (mode == "independent" && !missing(do_allbutone) && !do_allbutone && do_conditioning)
       stop("Torch independent selection requires backward all-but-one rescans")
-    if (mode != "nominal") {
+    budget <- torchqtl_scratch_budget(torch_args[["block_bytes"]], torch_args[["device_block_bytes"]],
+                                      torch_args$device)
+    torch_args$block_bytes <- budget$effective_block_bytes
+    torch_args$device_block_bytes <- NULL
+    if (mode == "nominal") {
+      fit <- torchqtl_scan(bigpheno, bigsnp, pheno_coord, design_base, cis_window,
+                           do_rint, min_snps, output_dir, verbose, torch_args)
+    } else {
       # Match the tensorQTL analysis defaults unless preprocessing was requested.
       if (missing(do_rint)) do_rint <- FALSE
       if (missing(min_snps)) min_snps <- 1L
-      return(torchqtl_inference(bigpheno, bigsnp, pheno_coord, design_base, cis_window,
-                                do_rint, min_snps, output_dir, verbose, mode, torch_args))
+      fit <- if (mode == "interaction")
+        torchqtl_interaction(bigpheno, bigsnp, pheno_coord, design_base, cis_window,
+                             do_rint, min_snps, output_dir, verbose, torch_args) else
+        torchqtl_inference(bigpheno, bigsnp, pheno_coord, design_base, cis_window,
+                           do_rint, min_snps, output_dir, verbose, mode, torch_args)
     }
-    return(torchqtl_scan(bigpheno, bigsnp, pheno_coord, design_base, cis_window,
-                         do_rint, min_snps, output_dir, verbose, torch_args))
+    fit$metadata <- c(fit$metadata, budget)
+    return(fit)
   }
   if (length(torch_args)) stop("torch_args requires engine = 'torch'")
   if (engine == "fastqtl") {
@@ -311,8 +332,13 @@ bigQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
 #' @param ncores_phenos Cores for across-phenotype parallelisation (default 1)
 #' @param output_dir Directory for Parquet output (default "./qtl_results")
 #' @param verbose Logical; print per-phenotype progress messages (default FALSE)
-#' @param engine Choose native FastQTL, legacy R, or CPU torch scans.
-#' @param torch_args Named options for CPU torch scans. Modes are nominal, permutation and independent.
+#' @param engine Choose native FastQTL, legacy R, or R torch scans.
+#' @param torch_args Named options for R torch scans. Modes are nominal, permutation, independent and interaction.
+#'   Interaction mode requires exposure, a sample-named numeric vector or a matrix with
+#'   sample row names and exposure column names. maf_threshold_interaction sets the
+#'   single-exposure within-half MAF cutoff (default 0.05). device accepts cpu
+#'   (default), cuda, cuda:N, mps or auto. Apple MPS requires float32. On CUDA and MPS,
+#'   device_block_bytes optionally caps scratch tiles below the host block_bytes budget.
 #'   Independent mapping uses a 0.05 discovery FDR and 10000 permutations by default.
 #'   Set n_perm and seed, or supply fixed_permutations (one aligned one-based permutation
 #'   per column). Set block_variants, block_bytes and perm_batch to control batching.
@@ -334,6 +360,11 @@ marginalQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
                         engine = c("fastqtl", "legacy", "torch"), fastqtl_args = list(), torch_args = list()) {
 
   engine <- match.arg(engine)
+  if (engine == "torch" && is.list(torch_args) &&
+      identical(torch_args$mode, "interaction")) {
+    if (missing(do_rint)) do_rint <- FALSE
+    if (missing(min_snps)) min_snps <- 1L
+  }
 
   run_conditional_qtl(
     bigpheno        = bigpheno,

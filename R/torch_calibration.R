@@ -146,7 +146,7 @@ torchqtl_discovery <- function(p_beta, fdr = 0.05, lambda = NULL) {
       length(fit$pi0) != 1L || !is.finite(fit$pi0)) {
     stop("discovery q-value estimation returned invalid results", call. = FALSE)
   }
-  qvalues <- setNames(as.numeric(fit$qvalues), names(p_beta))
+  qvalues <- stats::setNames(as.numeric(fit$qvalues), names(p_beta))
   passing <- qvalues <= fdr
   cutoff <- if (any(passing)) max(p_beta[passing]) else NA_real_
   list(qvalue = qvalues, cutoff = cutoff, pi0 = as.numeric(fit$pi0), passing = passing)

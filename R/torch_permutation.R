@@ -62,27 +62,36 @@ torchqtl_null_tiles <- function(G, y, projection, orders, perm_batch) {
     torch::torch_tensor(G, dtype = projection$tensor_dtype, device = projection$device), projection)
   maxima <- rep(-Inf, orders$n_perm)
   eligible <- rep(TRUE, nrow(G))
-  for (start in seq.int(1L, orders$n_perm, by = perm_batch)) {
-    indices <- seq.int(start, min(start + perm_batch - 1L, orders$n_perm))
-    shuffled <- t(matrix(y[orders$get(indices)], nrow = length(y), ncol = length(indices)))
-    # Shuffle original phenotype values, then residualize against the current
-    # model. Permuting residuals instead gives a different conditional null.
-    permuted <- torchqtl_normalize_rows(
-      torch::torch_tensor(shuffled, dtype = projection$tensor_dtype, device = projection$device), projection)
-    correlations <- as.array(normalized$matmul(permuted$t())$pow(2)$cpu())
-    dim(correlations) <- c(nrow(G), length(indices))
+  start <- 1L
+  retries <- 0L
+  while (start <= orders$n_perm) {
+    attempt <- torchqtl_retry_tile(function(limit) {
+      indices <- seq.int(start, min(start + limit - 1L, orders$n_perm))
+      shuffled <- t(matrix(y[orders$get(indices)], nrow = length(y), ncol = length(indices)))
+      # Shuffle original values before residualizing against the current model.
+      permuted <- torchqtl_normalize_rows(
+        torch::torch_tensor(shuffled, dtype = projection$tensor_dtype, device = projection$device), projection)
+      correlations <- as.array(normalized$matmul(permuted$t())$pow(2)$cpu())
+      dim(correlations) <- c(nrow(G), length(indices))
+      list(indices = indices, correlations = correlations)
+    }, perm_batch)
+    perm_batch <- attempt$limit
+    retries <- retries + attempt$retries
+    indices <- attempt$value$indices
+    correlations <- attempt$value$correlations
     invalid <- !is.finite(correlations)
     eligible <- eligible & rowSums(invalid) == 0L
     correlations[invalid] <- -Inf
     maxima[indices] <- apply(correlations, 2L, max)
+    start <- utils::tail(indices, 1L) + 1L
   }
-  list(maxima = maxima, eligible = eligible)
+  list(maxima = maxima, eligible = eligible, memory_retries = retries, perm_batch = perm_batch)
 }
 
 torchqtl_perm_scan <- function(input, i, C = input$C, orders,
                                block_variants = 128L, block_bytes = 64 * 1024^2,
                                perm_batch = 128L, dtype = "float32", do_rint = FALSE,
-                               emit = NULL, excluded = integer()) {
+                               emit = NULL, excluded = integer(), device = "cpu") {
   if (!inherits(input, "torchqtl_input")) stop("input must be a torchqtl_input")
   if (!inherits(orders, "torchqtl_orders") || orders$n != length(input$sample_ids)) {
     stop("orders must match the aligned sample count")
@@ -95,7 +104,8 @@ torchqtl_perm_scan <- function(input, i, C = input$C, orders,
   if (!is.null(emit) && !is.function(emit)) stop("emit must be a function or NULL")
   if (!is.numeric(excluded) || any(!is.finite(excluded)) || any(excluded != as.integer(excluded)) ||
       any(excluded < 1L | excluded > length(input$variant_ids))) stop("excluded must contain genotype column indices")
-  projection <- torchqtl_residualizer(C, length(input$sample_ids), dtype)
+  device <- torchqtl_device(device, dtype)
+  projection <- torchqtl_residualizer(C, length(input$sample_ids), dtype, device)
   n <- length(input$sample_ids)
   # Scratch accounting includes decoded host matrices, tensor copies,
   # normalized rows, shuffled values, and V-by-B products. Q, C and the B-vector
@@ -108,7 +118,9 @@ torchqtl_perm_scan <- function(input, i, C = input$C, orders,
   candidates <- torchqtl_window_indices(input, i)
   result <- list(lead = NA_integer_, r = NA_real_, beta = NA_real_, se = NA_real_, pvalue = NA_real_,
                  df = projection$df, n_tested = 0L, maxima = rep(NA_real_, orders$n_perm),
-                 status = "no_cis", n_candidates = length(candidates))
+                 status = "no_cis", n_candidates = length(candidates), memory_retries = 0L,
+                 qr_device = projection$qr_device, device = device,
+                 block_variants = variant_limit, perm_batch = batch_limit)
   if (!length(candidates)) return(result)
   maxima <- rep(-Inf, orders$n_perm)
   offset <- 1L
@@ -117,16 +129,48 @@ torchqtl_perm_scan <- function(input, i, C = input$C, orders,
   y <- NULL
   torch::with_no_grad({
     while (offset <= length(candidates)) {
-      tile <- torchqtl_read_tile(input, i, offset, variant_limit, block_bytes, candidates = candidates)
+      attempt <- torchqtl_retry_tile(function(limit) {
+        tile <- torchqtl_read_tile(input, i, offset, limit, block_bytes, candidates = candidates)
+        if (!nrow(tile$G)) return(list(tile = tile))
+        tile_y <- if (is.null(y)) tile$Y else y
+        if (is.null(y) && do_rint) tile_y[] <- rint(as.numeric(tile_y))
+        G <- torchqtl_impute_tile(tile, dtype, device)
+        fit <- torchqtl_nominal(G, tile_y, dtype = dtype, device = device, residualizer = projection)
+        omitted <- tile$variant_indices %in% excluded
+        usable <- which(fit$valid_genotype & !omitted)
+        null <- NULL
+        null_count <- 0L
+        null_retries <- 0L
+        null_batch <- batch_limit
+        if (length(usable)) {
+          null_G <- G[usable, , drop = FALSE]
+          null <- torchqtl_null_tiles(null_G, as.numeric(tile_y), projection, orders, batch_limit)
+          null_retries <- null$memory_retries
+          null_batch <- null$perm_batch
+          if (!all(null$eligible)) {
+            null_G <- null_G[null$eligible, , drop = FALSE]
+            if (nrow(null_G)) {
+              replay <- torchqtl_null_tiles(null_G, as.numeric(tile_y), projection, orders, null$perm_batch)
+              if (!all(replay$eligible)) stop("null eligibility changed during replay")
+              null_retries <- null_retries + replay$memory_retries
+              null_batch <- replay$perm_batch
+              null <- replay
+            } else null <- NULL
+          }
+          null_count <- nrow(null_G)
+        }
+        list(tile = tile, G = G, y = tile_y, fit = fit, omitted = omitted,
+             null = null, null_count = null_count, null_retries = null_retries, null_batch = null_batch)
+      }, variant_limit)
+      variant_limit <- attempt$limit
+      result$memory_retries <- result$memory_retries + attempt$retries
+      tile <- attempt$value$tile
       offset <- tile$next_offset
       if (!nrow(tile$G)) next
-      if (is.null(y)) {
-        y <- tile$Y
-        if (do_rint) y[] <- rint(as.numeric(y))
-      }
-      G <- torchqtl_impute_tile(tile, dtype)
-      fit <- torchqtl_nominal(G, y, dtype = dtype, residualizer = projection)
-      omitted <- tile$variant_indices %in% excluded
+      y <- attempt$value$y
+      G <- attempt$value$G
+      fit <- attempt$value$fit
+      omitted <- attempt$value$omitted
       score <- as.numeric(fit$cor)^2
       score[omitted] <- NA_real_
       result$n_tested <- result$n_tested + sum(is.finite(score))
@@ -145,24 +189,19 @@ torchqtl_perm_scan <- function(input, i, C = input$C, orders,
         observed[omitted, c("beta", "se", "t_stat", "pvalue")] <- NA_real_
         emit(observed)
       }
-      usable <- which(fit$valid_genotype & !omitted)
-      if (!length(usable)) next
-      null_G <- G[usable, , drop = FALSE]
-      null <- torchqtl_null_tiles(null_G, as.numeric(y), projection, orders, batch_limit)
-      if (!all(null$eligible)) {
-        null_G <- null_G[null$eligible, , drop = FALSE]
-        if (!nrow(null_G)) next
-        # Replay only the exceptional tile, after complete row eligibility is
-        # known, so earlier maxima contributed by rejected rows are removed.
-        null <- torchqtl_null_tiles(null_G, as.numeric(y), projection, orders, batch_limit)
-        if (!all(null$eligible)) stop("null eligibility changed during replay")
+      null <- attempt$value$null
+      result$memory_retries <- result$memory_retries + attempt$value$null_retries
+      batch_limit <- attempt$value$null_batch
+      if (!is.null(null)) {
+        null_tested <- null_tested + attempt$value$null_count
+        maxima <- pmax(maxima, null$maxima)
       }
-      null_tested <- null_tested + nrow(null_G)
-      maxima <- pmax(maxima, null$maxima)
     }
   })
   result$status <- if (!result$n_tested) "no_valid_variants" else if (!null_tested ||
     any(!is.finite(maxima))) "no_valid_null" else "ok"
+  result$block_variants <- variant_limit
+  result$perm_batch <- batch_limit
   if (result$status == "ok") result$maxima <- pmin(maxima, 1)
   result
 }

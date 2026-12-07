@@ -1,0 +1,170 @@
+{
+  "passed": true,
+  "device": "cpu",
+  "precision": "float32",
+  "samples": 445,
+  "entry_point": "marginalQTL",
+  "source_commit": "7891947d45f58ac941211538ae7d6e63caa9a9cb",
+  "reference_manifest_sha256": "eb9ad94919070bf40b7f73513b4e4425fc9454fc25a64bc2bc6de082549258ea",
+  "torch_reference": "2.5.1+cpu",
+  "torch_r": "0.17.0",
+  "tolerances": {
+    "correlation_atol": 2e-06,
+    "effect_atol": 2e-06,
+    "effect_rtol": 2e-05,
+    "log_pvalue_atol": 0.0002
+  },
+  "panels": {
+    "continuous": {
+      "passed": true,
+      "term_rows": 106551,
+      "leads_matched": 8,
+      "dosage_equivalent_leads": 0,
+      "phenotypes": 8,
+      "lead_disagreements": [],
+      "df": 416,
+      "errors": {
+        "beta": {
+          "max_absolute": 3.0517578125e-05,
+          "outside_tolerance": 0,
+          "worst_key": "ENSG00000176890.15\tchr18_59437_A_G_b38\tinteraction\tPC1",
+          "worst_observed": 0.1836683750153,
+          "worst_reference": 0.1836711168289,
+          "worst_gram_condition": 405992.4728879357
+        },
+        "se": {
+          "max_absolute": 1.52587890625e-05,
+          "outside_tolerance": 0,
+          "worst_key": "ENSG00000176890.15\tchr18_1606075_G_A_b38\texposure\tPC1",
+          "worst_observed": 1.096339702606,
+          "worst_reference": 1.096339941025,
+          "worst_gram_condition": 1116.132025635924
+        },
+        "t_stat": {
+          "max_absolute": 1.907348632812e-06,
+          "outside_tolerance": 0,
+          "worst_key": "ENSG00000079134.11\tchr18_1222674_A_C_b38\texposure\tPC1",
+          "worst_observed": -0.01752549782395,
+          "worst_reference": -0.01752592995763,
+          "worst_gram_condition": 356.236770842109
+        },
+        "neg_log10_p": {
+          "max_absolute": 8.115854804203e-06,
+          "outside_tolerance": 0,
+          "worst_key": "ENSG00000263006.6\tchr18_115173_G_A_b38\tgenotype\t",
+          "worst_observed": 40.697404908836,
+          "worst_reference": 40.697413024691,
+          "worst_gram_condition": 955.77100197405
+        }
+      },
+      "seconds": 12.617,
+      "block_variants": 128,
+      "memory_retries": 0,
+      "host_operations": ["qr:cpu", "tstat:cpu", "pvalue:cpu"]
+    },
+    "binary": {
+      "passed": true,
+      "term_rows": 106464,
+      "leads_matched": 7,
+      "dosage_equivalent_leads": 1,
+      "phenotypes": 8,
+      "lead_disagreements": [
+        {
+          "pheno": "ENSG00000266456.1",
+          "reference_snp": "chr18_195644_T_G_b38",
+          "observed_snp": "chr18_195405_T_C_b38",
+          "reference_max_abs_t": [3.779590845108, 3.779590606689],
+          "observed_max_abs_t": [3.779590606689, 3.779590606689],
+          "identical_dosages": true,
+          "equivalent": true
+        }
+      ],
+      "df": 416,
+      "errors": {
+        "beta": {
+          "max_absolute": 1.788139343262e-07,
+          "outside_tolerance": 0,
+          "worst_key": "ENSG00000263884.1\tchr18_1112186_G_T_b38\texposure\tabove_median_PC1",
+          "worst_observed": 0.01225210726261,
+          "worst_reference": 0.0122520364821,
+          "worst_gram_condition": 17.256824845862
+        },
+        "se": {
+          "max_absolute": 2.98023223877e-08,
+          "outside_tolerance": 0,
+          "worst_key": "ENSG00000176912.3\tchr18_728322_C_CA_b38\texposure\tabove_median_PC1",
+          "worst_observed": 0.1274225562811,
+          "worst_reference": 0.1274225264788,
+          "worst_gram_condition": 16.613760456384
+        },
+        "t_stat": {
+          "max_absolute": 1.907348632812e-06,
+          "outside_tolerance": 0,
+          "worst_key": "ENSG00000263884.1\tchr18_560053_G_A_b38\tgenotype\t",
+          "worst_observed": 0.01395222917199,
+          "worst_reference": 0.01395175699145,
+          "worst_gram_condition": 10.720682777578
+        },
+        "neg_log10_p": {
+          "max_absolute": 7.331912470931e-06,
+          "outside_tolerance": 0,
+          "worst_key": "ENSG00000263006.6\tchr18_96189_C_T_b38\tgenotype\t",
+          "worst_observed": 26.649692193107,
+          "worst_reference": 26.649699525019,
+          "worst_gram_condition": 8.894607113993
+        }
+      },
+      "seconds": 11.987,
+      "block_variants": 128,
+      "memory_retries": 0,
+      "host_operations": ["qr:cpu", "tstat:cpu", "pvalue:cpu"]
+    },
+    "multiple": {
+      "passed": true,
+      "term_rows": 307750,
+      "leads_matched": 8,
+      "dosage_equivalent_leads": 0,
+      "phenotypes": 8,
+      "lead_disagreements": [],
+      "df": 415,
+      "errors": {
+        "beta": {
+          "max_absolute": 0,
+          "outside_tolerance": 0,
+          "worst_key": "ENSG00000263006.6\tchr18_10644_C_G_b38\tgenotype\t",
+          "worst_observed": 30.692523956299,
+          "worst_reference": 30.692523956299,
+          "worst_gram_condition": 993278.26780721976
+        },
+        "se": {
+          "max_absolute": 0,
+          "outside_tolerance": 0,
+          "worst_key": "ENSG00000263006.6\tchr18_10644_C_G_b38\tgenotype\t",
+          "worst_observed": 19.886543273926,
+          "worst_reference": 19.886543273926,
+          "worst_gram_condition": 993278.26780721976
+        },
+        "t_stat": {
+          "max_absolute": 0,
+          "outside_tolerance": 0,
+          "worst_key": "ENSG00000263006.6\tchr18_10644_C_G_b38\tgenotype\t",
+          "worst_observed": 1.54338157177,
+          "worst_reference": 1.54338157177,
+          "worst_gram_condition": 993278.26780721976
+        },
+        "neg_log10_p": {
+          "max_absolute": 2.13162820728e-14,
+          "outside_tolerance": 0,
+          "worst_key": "ENSG00000263006.6\tchr18_104374_T_A_b38\tgenotype\t",
+          "worst_observed": 38.939060206142,
+          "worst_reference": 38.939060206142,
+          "worst_gram_condition": 1019.510114865382
+        }
+      },
+      "seconds": 20.41,
+      "block_variants": 128,
+      "memory_retries": 0,
+      "host_operations": ["qr:cpu", "tstat:cpu", "pvalue:cpu"]
+    }
+  }
+}

@@ -242,6 +242,39 @@ The independent and permutation procedures in `run_conditional_qtl()` default
 to the supplied phenotype scale and a minimum of one cis variant. Explicit
 preprocessing arguments take precedence.
 
+For a cis genotype-by-exposure scan, supply the exposure by sample ID. A
+sample-by-exposure matrix fits all named columns in one model. Keep the
+exposure columns out of the base covariate design to avoid duplicating
+main effects.
+
+```r
+fit <- marginalQTL(
+  bigpheno, bigsnp, pheno_coord, design_base,
+  engine = "torch", do_rint = FALSE, min_snps = 1L, output_dir = NULL,
+  torch_args = list(mode = "interaction", exposure = exposure_by_sample,
+                    device = "cpu", block_bytes = 64 * 1024^2)
+)
+fit$stepwise    # genotype, exposure and genotype-by-exposure estimates
+fit$lead        # strongest absolute interaction t per phenotype
+```
+
+With a single exposure, the interaction MAF filter uses the lower and upper
+halves of the aligned samples in exposure order. Its default cutoff is 0.05
+in each half. A joint multi-exposure fit reports each interaction conditional
+on the other terms and follows tensorQTL's multi-exposure filtering rule.
+A singular per-variant joint design stops the scan with the phenotype and
+variant IDs. Completed disk output is published after all phenotypes finish.
+
+The torch engines default to CPU. Set `device = "cuda:0"` for the first NVIDIA
+GPU or `device = "mps"` for Apple Silicon with an MPS-enabled R torch runtime.
+MPS accepts float32. An explicit device request fails if the runtime cannot
+use it. `device = "auto"` tries CUDA, then MPS for float32, then CPU.
+Inspect `fit$metadata$device` for the resolved device. `block_bytes` controls
+tile scratch space; allow additional memory for file-backed pages, covariates,
+the torch allocator and collected results. Set `device_block_bytes` when the
+accelerator has a smaller scratch budget. The fit reports the effective byte limit
+in `metadata$effective_block_bytes`. For larger jobs, supply an output
+directory to stream SNP results to Parquet.
 
 Coordinates use the same assembly and base numbering as the genotype map.
 Each interval includes both endpoints and is extended on each side by
