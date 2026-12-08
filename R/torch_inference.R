@@ -45,34 +45,38 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
   input <- torchqtl_prepare_input(bigpheno, bigsnp, pheno_coord, design, cis_window, opt$paired_covariates)
   orders <- torchqtl_orders(length(input$sample_ids), opt$n_perm, opt$seed, opt$fixed_permutations)
 
-  # Bind a saved discovery to the input FBMs and model used to generate it.
-  # Hashing the map and backing-file identities avoids reading genotype pages.
-  backing <- function(fbm) {
-    path <- normalizePath(fbm$backingfile, mustWork = TRUE)
-    list(path, file.info(path)[c("size", "mtime")], dim(fbm),
-         if (inherits(fbm, "FBM.code256")) fbm$code256)
-  }
-  if (!requireNamespace("digest", quietly = TRUE)) stop("Install digest for torch discovery provenance")
-  provenance <- list(backing(input$geno), backing(input$pheno), bigsnp$map,
-    pheno_coord, input$sample_ids, input$g_rows, input$p_rows, input$phenotype_columns,
-    input$C, opt$dtype, do_rint, min_snps, cis_window, opt$n_perm, opt$seed,
-    opt$fixed_permutations, opt$fdr, opt$lambda)
-  # The original CPU-only release saved this exact list of model inputs.
-  if (opt$device != "cpu") provenance$device <- opt$device
-  if (length(input$paired$phenotypes)) {
-    # Memory-mapped edits can leave file timestamps unchanged. Stream a
-    # fingerprint of the paired FBM before accepting a saved cutoff.
-    paired_backing <- backing(input$paired$fbm)
-    paired_hash <- digest::digest(file = paired_backing[[1L]], algo = "sha256")
-    provenance$paired <- list(paired_backing, input$paired$rows, input$paired$columns, paired_hash)
-  }
-  provenance$estimability <- 1L
-  signature <- digest::digest(provenance, algo = "sha256")
   saved <- opt$discovery
-  if (!is.null(saved) && (mode != "independent" || !is.null(opt$gene_thresholds) ||
+  global_discovery <- is.null(opt$gene_thresholds)
+  if (!is.null(saved) && (mode != "independent" || !global_discovery ||
       !is.list(saved) || !isTRUE(saved$global_discovery) ||
-      !identical(saved$signature, signature) || !identical(saved$lead$pheno, input$phenotype_ids)))
+      !identical(saved$lead$pheno, input$phenotype_ids))) {
     stop("Saved discovery is incompatible with the supplied inputs or discovery settings")
+  }
+
+  signature <- NULL
+  if (global_discovery) {
+    if (!requireNamespace("digest", quietly = TRUE)) stop("Install digest for torch discovery provenance")
+    # Stream bytes from the backing files. A memory-mapped edit can preserve
+    # timestamps, and a timestamp change alone does not affect a fitted model.
+    backing <- function(fbm) {
+      path <- normalizePath(fbm$backingfile, mustWork = TRUE)
+      list(path = path, sha256 = digest::digest(file = path, algo = "sha256"),
+           dimensions = dim(fbm), type = fbm$type,
+           code256 = if (inherits(fbm, "FBM.code256")) fbm$code256)
+    }
+    provenance <- list(backing(input$geno), backing(input$pheno), bigsnp$map,
+      pheno_coord, input$sample_ids, input$g_rows, input$p_rows, input$phenotype_columns,
+      input$C, opt$dtype, do_rint, min_snps, cis_window, opt$n_perm, opt$seed,
+      opt$fixed_permutations, opt$fdr, opt$lambda, device = opt$device, estimability = 1L)
+    if (length(input$paired$phenotypes)) {
+      provenance$paired <- list(backing(input$paired$fbm), input$paired$rows, input$paired$columns)
+    }
+    signature <- digest::digest(provenance, algo = "sha256")
+  }
+  if (!is.null(saved) && !identical(saved$signature, signature)) {
+    stop("Saved discovery is incompatible with the supplied inputs or discovery settings. ",
+         "Recompute discovery if the data changed or the saved result predates FBM content hashing.")
+  }
 
   output <- torchqtl_output_open(output_dir)
   if (!is.null(output)) on.exit(unlink(output$staging, recursive = TRUE), add = TRUE)
@@ -181,7 +185,7 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
     }
   }
   persisted <- list(lead = discovery, signature = signature, pi0 = pi0,
-                    global_discovery = is.null(opt$gene_thresholds))
+                    global_discovery = global_discovery)
   selection <- if (mode == "independent")
     torchqtl_independent(input, discovery, scan, opt$gene_thresholds, opt$selection_p, opt$subset)
   if (!is.null(output)) {

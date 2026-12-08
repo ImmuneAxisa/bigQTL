@@ -99,6 +99,21 @@ test_that("public manual conditioning reproduces the upstream backward replaceme
     expect_identical(as.data.frame(as.data.frame(empty[[stage]])), torchqtl_marginal_template())
   }
   args$min_snps <- 1L
+  args["output_dir"] <- list(NULL)
+  for (fbm in list(args$bigsnp$genotypes, args$bigpheno$pheno)) {
+    value <- fbm[1L, 1L]
+    replacement <- if (value == 0) 1 else 0
+    # Touching a file preserves the model. Use a fixed timestamp for both
+    # content edits so a metadata-only signature would miss them.
+    timestamp <- as.POSIXct("2024-01-01", tz = "UTC")
+    expect_true(Sys.setFileTime(fbm$backingfile, timestamp))
+    expect_true(run(c(opts, list(return_nominal = FALSE)))$metadata$reused_discovery)
+    fbm[1L, 1L] <- replacement
+    expect_true(Sys.setFileTime(fbm$backingfile, timestamp))
+    expect_error(run(opts), "Saved discovery is incompatible")
+    fbm[1L, 1L] <- value
+    expect_true(run(c(opts, list(return_nominal = FALSE)))$metadata$reused_discovery)
+  }
   args$design_base[1, 1] <- 10
   expect_error(run(opts), "incompatible")
 })

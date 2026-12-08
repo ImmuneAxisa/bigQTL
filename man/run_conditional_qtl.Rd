@@ -78,8 +78,9 @@ per column). Set block_variants, block_bytes and perm_batch to control batching.
 dtype selects float32 or float64. fdr and lambda configure q-values. gene_thresholds
 takes a table of pheno_name and threshold on the selection_p scale (beta, empirical
 or nominal). subset limits conditioning after global discovery. discovery accepts a
-previous result's discovery object with the same input and settings. return_nominal
-controls emission of SNP-wise rows in permutation and independent modes.}
+previous result's discovery object with the same input and settings. Reuse
+checks the contents of the genotype, response and applicable paired FBMs.
+return_nominal controls emission of SNP-wise rows in permutation and independent modes.}
 
 \item{fastqtl_args}{Named arguments for \code{fastqtl_cis()} overriding inherited
 settings. Use \code{mode = "permutation"} to add initial permutation inference.}

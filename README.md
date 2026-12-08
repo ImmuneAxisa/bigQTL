@@ -249,10 +249,18 @@ Set `torch_args = list(mode = "permutation")` to stop after discovery.
 For a subsequent subset, pass `discovery = fit$discovery` and
 `subset = c("gene_A", "gene_B")` inside `torch_args`, keeping the original
 FBMs, covariates, coordinates and discovery settings. A streamed run also saves
-this object as `torch/discovery.rds`. Reuse skips marginal permutations and
-discovery calibration. With `return_nominal = TRUE`, the run regenerates the
-per-variant marginal table from observed values across the original family.
-Use `return_nominal = FALSE` to skip that pass and emit only summaries.
+this object as `torch/discovery.rds`. When creating or reusing global discovery,
+bigQTL streams a SHA-256 hash of each genotype, response, and applicable paired
+covariate backing file. An in-place data edit invalidates reuse even when
+the file timestamp is unchanged. This reads each full backing file without
+loading the matrix into R memory. Recompute discovery saved before full
+FBM content hashing.
+
+Reuse skips marginal permutations and discovery calibration. With
+`return_nominal = TRUE`, the run regenerates the per-variant marginal table
+from observed values across the original family. Use `return_nominal = FALSE`
+to skip that pass and emit only summaries. Keep the FBMs unchanged while
+a scan is running.
 
 For loci selected beforehand, pass a table with one cutoff per gene.
 The marginal, forward and backward decisions all use that gene's cutoff.
@@ -313,10 +321,8 @@ coordinates and shared design arguments. For example, the phenotype can
 be post-treatment expression and the paired covariate can be the
 corresponding baseline expression for each gene. The baseline enters
 discovery, forward scans and all-but-one rescans. To reuse saved discovery,
-supply the same paired FBM and settings. Recompute discovery saved before
-the estimability checks were introduced, since the set of estimable SNPs
-can change. This extends tensorQTL v1.0.10, whose independent mapper
-accepts a shared design only.
+supply the same paired FBM and settings. This extends tensorQTL v1.0.10,
+whose independent mapper accepts a shared design only.
 
 ### Cis interactions
 

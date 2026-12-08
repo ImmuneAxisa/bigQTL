@@ -151,9 +151,10 @@ knitr::kable(conditional$independent[c("pheno", "rank", "forward_snp", "snp",
 ```
 
 To reuse discovery, keep the same FBMs and model settings, including the
-paired adjustment and the original family of phenotypes. The paired FBM
-contents are checked when the cutoff is reused. Keep the genotype and
-response FBMs unchanged between discovery and the conditional run.
+paired adjustment and the original family of phenotypes. The genotype,
+response and paired FBM contents are checked when the cutoff is reused.
+An in-place edit to any of them requires fresh discovery, even if the
+file timestamp stays the same. Keep the inputs unchanged during each scan.
 
 ```{r parquet}
 paths <- c(marginal = conditional$marginal_dir, stepwise = conditional$stepwise_dir,

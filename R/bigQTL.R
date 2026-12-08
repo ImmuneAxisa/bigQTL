@@ -42,8 +42,9 @@
 #'   dtype selects float32 or float64. fdr and lambda configure q-values. gene_thresholds
 #'   takes a table of pheno_name and threshold on the selection_p scale (beta, empirical
 #'   or nominal). subset limits conditioning after global discovery. discovery accepts a
-#'   previous result's discovery object with the same input and settings. return_nominal
-#'   controls emission of SNP-wise rows in permutation and independent modes.
+#'   previous result's discovery object with the same input and settings. Reuse
+#'   checks the contents of the genotype, response and applicable paired FBMs.
+#'   return_nominal controls emission of SNP-wise rows in permutation and independent modes.
 #' @param fastqtl_args Named arguments for `fastqtl_cis()` overriding inherited
 #'   settings. Use `mode = "permutation"` to add initial permutation inference.
 #' @param permute_conditioning Run permutations during conditional fits too
