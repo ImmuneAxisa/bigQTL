@@ -182,7 +182,7 @@ test_that("public torch nominal scans agree across wrappers and Parquet output",
   expect_error(do.call(run_conditional_qtl, c(args, list(do_allbutone = TRUE, do_conditioning = FALSE))), "independent")
   args["output_dir"] <- list(NULL)
   args$min_snps <- 10
-  expect_identical(do.call(marginalQTL, args)$marginal, fastqtl_nominal_template(FALSE, TRUE))
+  expect_identical(do.call(marginalQTL, args)$marginal, torchqtl_marginal_template())
 })
 
 test_that("a failed torch scan can retry its output directory", {

@@ -116,7 +116,10 @@ test_that("a paired lead dosage cannot be selected as its own conditional hit", 
   perm <- run("permutation", list(n_perm = 64L, seed = 891L, lambda = 0))
   expect_identical(perm$lead$snp[perm$lead$pheno == "a"], "v2")
   int <- run("interaction", list(exposure = x$E, maf_threshold_interaction = 0))
-  expect_identical(unique(int$interaction$snp[int$interaction$pheno == "a"]), "v2")
+  aliased <- int$interaction[int$interaction$pheno == "a" & int$interaction$snp == "v1", ]
+  expect_identical(unique(aliased$fit_status), 1L)
+  expect_true(all(is.na(aliased$pvalue)))
+  expect_identical(int$lead$snp[int$lead$pheno == "a"], "v2")
 })
 
 test_that("independent mapping retains a paired baseline in every conditional model", {
@@ -176,4 +179,51 @@ test_that("independent mapping can reuse paired discovery only with the same mod
   expect_error(run(c(opts, list(discovery = saved))), "Saved discovery is incompatible")
   opts$paired_covariates <- bigPheno(x$paired + 0.1)
   expect_error(run(c(opts, list(discovery = saved))), "Saved discovery is incompatible")
+})
+
+test_that("shared and paired covariates give the same unestimable fit codes", {
+  skip_if_not_installed("torch")
+  if (!torch::torch_is_installed()) skip("libtorch required")
+  x <- paired_qtl_fixture()
+  args <- x$args
+  ids <- rownames(x$paired)
+  g <- x$G[, "v1"]
+  y <- x$y
+  y[, "a"] <- g
+  args$bigpheno <- bigPheno(y)
+  args$pheno_coord <- args$pheno_coord[1:2, ]
+  adjusted <- matrix(g, ncol = 1L, dimnames = list(ids, "dose"))
+  values <- matrix(rep(g, 2L), ncol = 2L, dimnames = list(ids, c("a", "b")))
+  paired <- bigPheno(values)
+  run <- function(design, opts) {
+    args["design_base"] <- list(design)
+    do.call(marginalQTL, c(args, list(torch_args = opts)))
+  }
+  shared <- run(cbind(x$args$design_base, adjusted), list())
+  pair <- run(x$args$design_base, list(paired_covariates = paired))
+  expect_identical(shared$marginal, pair$marginal)
+  expect_identical(shared$marginal$fit_status, c(2L, 2L, 1L, 0L))
+  expect_true(all(is.na(shared$marginal$pvalue[1:3])))
+  expect_identical(shared$lead$snp, c(NA_character_, "v2"))
+  expect_identical(shared$lead$n_tested, c(0L, 1L))
+})
+
+test_that("an exact LD proxy does not enter the forward model", {
+  skip_if_not_installed("torch")
+  if (!torch::torch_is_installed()) skip("libtorch required")
+  x <- paired_qtl_fixture()
+  args <- x$args
+  g <- x$G[, "v1"]
+  G <- cbind(v1 = g, v2 = g)
+  args$bigsnp$genotypes <- bigstatsr::as_FBM(G)
+  y <- x$y
+  y[, "a"] <- g * 5 + sin(seq_along(g))
+  args$bigpheno <- bigPheno(y)
+  opts <- list(mode = "independent", selection_p = "nominal", n_perm = 64L,
+               gene_thresholds = data.frame(pheno_name = "a", threshold = 0.01))
+  fit <- do.call(run_conditional_qtl, c(args, list(torch_args = opts)))
+  expect_equal(nrow(fit$independent), 1L)
+  expect_setequal(fit$stepwise$fit_status, c(1L, 4L))
+  expect_true(all(is.na(fit$stepwise$pvalue)))
+  expect_equal(tail(fit$trace$n_tested, 1L), 0L)
 })

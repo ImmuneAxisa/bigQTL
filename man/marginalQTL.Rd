@@ -70,3 +70,8 @@ A convenience wrapper around \code{run_conditional_qtl()} that disables
 both stepwise conditioning and all-but-one conditioning, performing only
 marginal association testing for each phenotype.
 }
+\details{
+For torch result tables, see \code{run_conditional_qtl()} for the
+integer \code{fit_status} codes, including aliased SNPs, phenotypes
+without residual variation, and rank-deficient interaction models.
+}

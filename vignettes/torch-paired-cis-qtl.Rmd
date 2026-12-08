@@ -215,8 +215,8 @@ interaction <- marginalQTL(
 )
 
 terms <- as.data.frame(interaction$interaction)
-knitr::kable(terms[terms$snp == "rs4", c("snp", "term", "exposure", "beta", "se", "pvalue")],
-             digits = 5)
+fields <- c("snp", "term", "exposure", "beta", "se", "pvalue", "fit_status")
+knitr::kable(terms[terms$snp %in% c("rs4", "rs6"), fields], digits = 5)
 knitr::kable(interaction$lead[c("pheno", "snp", "exposure", "t_stat", "pvalue")])
 ```
 
@@ -225,8 +225,10 @@ main effects and both SNP-by-exposure effects. The lead row identifies the
 largest absolute interaction t statistic. Adjusting for the preselected SNP
 in `design_b` controls its additive effect. A design that also contains the
 preselected dosage-by-exposure product adjusts for the known interaction.
-In that setup, exclude the preselected SNP and its exact dosage proxies
-from the candidate set. Their interaction terms are already in the
-covariate span, and the current interaction scan can report numerically
-unstable estimates for these terms. Automatic independent mapping
-implements additive signal selection.
+If a tested SNP-by-exposure product is already in the covariate span,
+the interaction scan retains the SNP's rows with unavailable statistics
+and `fit_status = 3L` for the rank-deficient joint model. A SNP whose
+dosage is itself a covariate has `fit_status = 1L`. The table's
+`fit_status = 0L` marks estimable fits. See `?run_conditional_qtl` for
+all status codes. Automatic independent mapping implements additive
+signal selection.

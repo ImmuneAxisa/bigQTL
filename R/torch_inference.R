@@ -66,6 +66,7 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
     paired_hash <- digest::digest(file = paired_backing[[1L]], algo = "sha256")
     provenance$paired <- list(paired_backing, input$paired$rows, input$paired$columns, paired_hash)
   }
+  provenance$estimability <- 1L
   signature <- digest::digest(provenance, algo = "sha256")
   saved <- opt$discovery
   if (!is.null(saved) && (mode != "independent" || !is.null(opt$gene_thresholds) ||
@@ -75,7 +76,7 @@ torchqtl_inference <- function(bigpheno, bigsnp, pheno_coord, design, cis_window
 
   output <- torchqtl_output_open(output_dir)
   if (!is.null(output)) on.exit(unlink(output$staging, recursive = TRUE), add = TRUE)
-  template <- fastqtl_nominal_template(FALSE, TRUE)
+  template <- torchqtl_marginal_template()
   templates <- if (opt$return_nominal) list(marginal = template)
   if (opt$return_nominal && mode == "independent") {
     templates$stepwise <- template

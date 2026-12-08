@@ -81,23 +81,6 @@ torchqtl_phenotype_design <- function(input, i) {
   cbind(input$C, paired_covariate = values)
 }
 
-# Detect exact aliases in paired fits before the device normalizes residuals.
-# A paired column can itself be a cis dosage, including one in the scan window.
-torchqtl_paired_qr <- function(input, i, C) {
-  if (is.null(input$paired) || is.na(input$paired$columns[i])) return(NULL)
-  centered <- sweep(C, 2L, colMeans(C), "-")
-  norms <- sqrt(colSums(centered^2))
-  norms[norms == 0] <- 1
-  design <- cbind(1, sweep(centered, 2L, norms, "/"))
-  qr(design, tol = 1e-10)
-}
-
-torchqtl_paired_estimable <- function(rows, paired_qr) {
-  centered <- t(rows - rowMeans(rows))
-  residual <- qr.resid(paired_qr, centered)
-  colSums(residual^2) > 1e-20 * colSums(centered^2)
-}
-
 torchqtl_input_design <- function(design) {
   design <- as.data.frame(design)
   if (anyNA(design)) stop("design must have complete covariates", call. = FALSE)

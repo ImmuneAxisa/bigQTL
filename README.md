@@ -210,6 +210,21 @@ Independent mode also writes `torch/independent.parquet` and
 `torch/trace.parquet`. All torch modes write `torch/lead.parquet`.
 Replace earlier torch reads of `fit$stepwise` for step-zero or interaction rows
 with `fit$marginal` or `fit$interaction`, respectively.
+
+The per-variant `fit_status` field is an integer. A nonzero code retains
+the SNP row with missing statistics and excludes that fit from selection
+and permutation maxima. Existing window and allele filters apply before
+the scan.
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Estimable fit |
+| 1 | SNP has no residual variation after adjustment |
+| 2 | Phenotype has no residual variation after adjustment |
+| 3 | Joint interaction design is rank deficient |
+| 4 | SNP is already included as a conditioning covariate |
+| 5 | Numerical failure |
+
 `fit$metadata` records precision, sample order and residual degrees of freedom.
 `bigQTL()` applies its usual PC preprocessing. Set both PC counts to zero
 for a prepared covariate matrix and use `do_conditioning = FALSE` for nominal mapping.
@@ -287,10 +302,9 @@ covariates consume one residual degree of freedom for each matched
 phenotype. `fit$metadata$paired_phenotypes` identifies the adjusted
 phenotypes. Nominal and interaction fits return a named
 `fit$metadata$df` vector when paired adjustment is used. Permutation
-fits record `df` in the lead table. For a paired model, a SNP fully
-explained by the covariates has unavailable association statistics and
-cannot become the lead. Interaction scans omit those SNPs from the term
-table.
+fits record `df` in the lead table. A SNP fully explained by the
+covariates has unavailable association statistics and cannot become the
+lead. Its rows carry `fit_status = 1L`.
 
 For independent mapping, supply the paired object to
 `run_conditional_qtl(engine = "torch", torch_args = list(mode = "independent",
@@ -299,9 +313,9 @@ coordinates and shared design arguments. For example, the phenotype can
 be post-treatment expression and the paired covariate can be the
 corresponding baseline expression for each gene. The baseline enters
 discovery, forward scans and all-but-one rescans. To reuse saved discovery,
-supply the same paired FBM and settings. Recompute any paired discovery
-saved before this release so its signature includes the paired FBM
-contents. This extends tensorQTL v1.0.10, whose independent mapper
+supply the same paired FBM and settings. Recompute discovery saved before
+the estimability checks were introduced, since the set of estimable SNPs
+can change. This extends tensorQTL v1.0.10, whose independent mapper
 accepts a shared design only.
 
 ### Cis interactions

@@ -51,7 +51,12 @@ torchqtl_normalize_rows <- function(M, projection) {
   residual <- M
   if (projection$n_covariates > 0L) residual <- torchqtl_residualize(M, projection)
   centered <- residual - residual$mean(dim = 2L, keepdim = TRUE)
-  centered / centered$pow(2)$sum(dim = 2L, keepdim = TRUE)$sqrt()
+  norm_sq <- centered$pow(2)$sum(dim = 2L, keepdim = TRUE)
+  raw_norm_sq <- if (projection$n_covariates) {
+    M$var(dim = 2L, keepdim = TRUE) * (projection$n_samples - 1L)
+  } else norm_sq
+  valid <- torchqtl_residual_valid(raw_norm_sq, norm_sq, projection$dtype)
+  torchqtl_normalize_residual(centered, norm_sq, valid)
 }
 
 # First-pass maxima are provisional until every null column has been checked
@@ -107,7 +112,6 @@ torchqtl_perm_scan <- function(input, i, C = input$C, orders,
       any(excluded < 1L | excluded > length(input$variant_ids))) stop("excluded must contain genotype column indices")
   device <- torchqtl_device(device, dtype)
   projection <- torchqtl_residualizer(C, length(input$sample_ids), dtype, device)
-  paired_qr <- torchqtl_paired_qr(input, i, C)
   n <- length(input$sample_ids)
   # Scratch accounting includes decoded host matrices, tensor copies,
   # normalized rows, shuffled values, and V-by-B products. Q, C and the B-vector
@@ -137,14 +141,9 @@ torchqtl_perm_scan <- function(input, i, C = input$C, orders,
         tile_y <- if (is.null(y)) tile$Y else y
         if (is.null(y) && do_rint) tile_y[] <- rint(as.numeric(tile_y))
         G <- torchqtl_impute_tile(tile, dtype, device)
-        if (!is.null(paired_qr)) {
-          G[!torchqtl_paired_estimable(G, paired_qr), ] <- 0
-        }
-        observed_y <- tile_y
-        if (!is.null(paired_qr) && !torchqtl_paired_estimable(tile_y, paired_qr)) observed_y[] <- 0
-        fit <- torchqtl_nominal(G, observed_y, dtype = dtype, device = device, residualizer = projection)
+        fit <- torchqtl_nominal(G, tile_y, dtype = dtype, device = device, residualizer = projection)
         omitted <- tile$variant_indices %in% excluded
-        usable <- which(fit$valid_genotype & !omitted)
+        usable <- which(fit$fit_status[, 1L] == torchqtl_fit_status[["ok"]] & !omitted)
         null <- NULL
         null_count <- 0L
         null_retries <- 0L
@@ -192,8 +191,10 @@ torchqtl_perm_scan <- function(input, i, C = input$C, orders,
       }
       if (!is.null(emit)) {
         observed <- data.frame(snp = rownames(G), beta = as.numeric(fit$beta), se = as.numeric(fit$se),
-                                t_stat = as.numeric(fit$t_stat), pvalue = as.numeric(fit$pvalue))
+                                t_stat = as.numeric(fit$t_stat), pvalue = as.numeric(fit$pvalue),
+                                fit_status = as.integer(fit$fit_status))
         observed[omitted, c("beta", "se", "t_stat", "pvalue")] <- NA_real_
+        observed$fit_status[omitted] <- torchqtl_fit_status[["conditioned"]]
         emit(observed)
       }
       null <- attempt$value$null

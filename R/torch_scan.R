@@ -37,9 +37,8 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
     candidates <- torchqtl_window_indices(input, i)
     if (verbose) message("Torch nominal scan: ", gene)
     C <- torchqtl_phenotype_design(input, i)
-    paired_qr <- torchqtl_paired_qr(input, i, C)
     model <- projection
-    if (!is.null(paired_qr)) {
+    if (ncol(C) != ncol(input$C)) {
       model <- torchqtl_residualizer(C, length(input$sample_ids), dtype, device)
       qr_device <- unique(c(qr_device, model$qr_device))
     }
@@ -56,10 +55,6 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
         tile_y <- if (is.null(y)) tile$Y else y
         if (is.null(y) && do_rint) tile_y[] <- rint(as.numeric(tile_y))
         G <- torchqtl_impute_tile(tile, dtype, device)
-        if (!is.null(paired_qr)) {
-          G[!torchqtl_paired_estimable(G, paired_qr), ] <- 0
-          if (is.null(y) && !torchqtl_paired_estimable(tile_y, paired_qr)) tile_y[] <- 0
-        }
         fit <- torchqtl_nominal(G, tile_y, dtype = dtype, device = device, residualizer = model)
         list(tile = tile, G = G, y = tile_y, fit = fit)
       }, variant_limit)
@@ -75,7 +70,8 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
                           beta = as.numeric(fit$beta), se = as.numeric(fit$se),
                           t_stat = as.numeric(fit$t_stat), pvalue = as.numeric(fit$pvalue),
                           step = 0L, analysis = "marginal", indep = NA_integer_,
-                          conditioning_snps = "", stringsAsFactors = FALSE)
+                          conditioning_snps = "", fit_status = as.integer(fit$fit_status),
+                          stringsAsFactors = FALSE)
       if (is.null(output)) rows[[length(rows) + 1L]] <- batch else {
         fastqtl_output_write_batch(output, chr, 0L, batch, "marginal")
       }
@@ -97,7 +93,7 @@ torchqtl_scan <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
     fastqtl_lead(character(), character(), integer(), integer(), permutation = FALSE)
   if (!is.null(output)) arrow::write_parquet(lead, file.path(output$path, "lead.parquet"))
   tables <- torchqtl_output_finish(output, list(marginal = rows),
-                                  list(marginal = fastqtl_nominal_template(FALSE, TRUE)))
+                                  list(marginal = torchqtl_marginal_template()))
   c(tables, list(lead = lead, metadata = list(engine = "torch", mode = "nominal", device = device, dtype = dtype,
        qr_device = qr_device, memory_retries = memory_retries, block_variants = variant_limit,
        do_rint = do_rint, min_snps = min_snps, sample_ids = input$sample_ids, df = df, paired_phenotypes = input$paired$phenotypes)))

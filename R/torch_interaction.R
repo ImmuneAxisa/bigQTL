@@ -1,6 +1,24 @@
 # Joint cis interaction regression follows tensorQTL v1.0.10 core.py and cis.py.
 # Copyright and BSD-3-Clause terms are in inst/licenses/tensorqtl-BSD-3-Clause.txt.
 
+# Screen the small, column-scaled Gram matrices in a single CPU batch.
+# Confirm suspicious fits on the projected design itself, since forming the
+# Gram matrix squares the condition number.
+torchqtl_interaction_rank_deficient <- function(X, gram, candidates, dtype) {
+  if (!length(candidates)) return(integer())
+  scaled <- gram[candidates, , , drop = FALSE]$to(dtype = torch::torch_float64())
+  D <- scaled$size(2L)
+  norms <- scaled$diagonal(dim1 = 2L, dim2 = 3L)$sqrt()
+  eigenvalues <- torch::linalg_eigvalsh(scaled / (norms$unsqueeze(2L) * norms$unsqueeze(3L)))
+  suspect <- which(as.logical(as.array(eigenvalues[, 1L] <= 1e-5 * eigenvalues[, D])))
+  if (!length(suspect)) return(integer())
+  design <- X[candidates[suspect], , , drop = FALSE]$cpu()$to(dtype = torch::torch_float64())
+  norms <- design$pow(2)$sum(dim = 2L, keepdim = TRUE)$sqrt()
+  sigma <- torch::linalg_svdvals(design / norms)
+  deficient <- as.logical(as.array(sigma[, D] <= torchqtl_sd_floor(dtype) * sigma[, 1L]))
+  candidates[suspect[deficient]]
+}
+
 torchqtl_interaction_nominal <- function(G, Y, exposure, covariates = NULL,
                                          dtype = "float32", device = "cpu", residualizer = NULL) {
   device <- torchqtl_device(device, dtype)
@@ -22,11 +40,10 @@ torchqtl_interaction_nominal <- function(G, Y, exposure, covariates = NULL,
   S <- ncol(G)
   P <- nrow(Y)
   D <- 1L + 2L * J
-  ids <- rownames(G)
-  if (is.null(ids)) ids <- as.character(seq_len(V))
   names <- colnames(exposure)
   if (is.null(names)) names <- paste0("exposure", seq_len(J))
-  host_operations <- character()
+  host_operations <- "interaction_rank_screen:cpu"
+  status <- torchqtl_fit_status
   result <- torch::with_no_grad({
     g <- torch::torch_tensor(G, dtype = residualizer$tensor_dtype, device = device)
     e <- torch::torch_tensor(t(exposure), dtype = residualizer$tensor_dtype, device = device)$t()
@@ -39,18 +56,42 @@ torchqtl_interaction_nominal <- function(G, Y, exposure, covariates = NULL,
       for_projection <- centered - centered$mean(dim = 2L, keepdim = TRUE)
       centered - for_projection$matmul(residualizer$Q)$matmul(residualizer$Q$t())
     }
-    g0 <- project(g - g$mean(dim = 2L, keepdim = TRUE))
-    e0 <- project((e - e$mean(dim = 1L))$t())$t()
+    g_centered <- g - g$mean(dim = 2L, keepdim = TRUE)
+    e_centered <- e - e$mean(dim = 1L)
+    g0 <- project(g_centered)
+    e0 <- project(e_centered$t())$t()
     y0 <- project(y - y$mean(dim = 2L, keepdim = TRUE))
     # Products precede centering and projection, following the joint model.
     products <- g$unsqueeze(3L) * e$unsqueeze(1L)
     products <- products - products$mean(dim = 2L, keepdim = TRUE)
+    raw_norms <- torch::torch_cat(list(
+      g_centered$pow(2)$sum(dim = 2L, keepdim = TRUE),
+      e_centered$pow(2)$sum(dim = 1L, keepdim = TRUE)$expand(c(V, J)),
+      products$pow(2)$sum(dim = 2L)
+    ), dim = 2L)
     if (residualizer$n_covariates > 0L) {
       for (j in seq_len(J)) products[, , j] <- project(products[, , j, drop = FALSE]$squeeze(3L))
     }
     X <- torch::torch_cat(list(g0$unsqueeze(3L), e0$unsqueeze(1L)$expand(c(V, S, J)), products), dim = 3L)
     Xt <- X$transpose(2L, 3L)
     gram <- Xt$matmul(X)
+    host_gram <- gram$cpu()
+    host_norms <- raw_norms$cpu()
+    projected_norms <- host_gram$diagonal(dim1 = 2L, dim2 = 3L)
+    estimable <- torchqtl_residual_valid(host_norms, projected_norms, dtype)
+    finite <- as.logical(as.array(torch::torch_isfinite(host_gram)$all(dim = 3L)$all(dim = 2L))) &
+      as.logical(as.array(torch::torch_isfinite(host_norms)$all(dim = 2L)))
+    fit_status <- rep(status[["ok"]], V)
+    fit_status[!finite] <- status[["numerical_failure"]]
+    fit_status[finite & !as.logical(as.array(estimable$all(dim = 2L)))] <- status[["rank_deficient"]]
+    fit_status[finite & !as.logical(as.array(estimable[, 1L]))] <- status[["aliased_snp"]]
+    eligible <- which(fit_status == status[["ok"]])
+    fit_status[torchqtl_interaction_rank_deficient(X, host_gram, eligible, dtype)] <- status[["rank_deficient"]]
+
+    # Supply harmless matrices for rejected variants so the batched solve keeps
+    # row identities. Their coefficients are masked before returning.
+    rejected <- which(fit_status != status[["ok"]])
+    if (length(rejected)) gram[rejected, , ] <- torch::torch_eye(D, dtype = residualizer$tensor_dtype, device = device)
     invert <- function(A) torch::linalg_inv_ex(A, check_errors = FALSE)
     inverse <- tryCatch(invert(gram), error = function(error) {
       if (device != "mps" || !grepl("not implemented|not supported|unsupported", conditionMessage(error), ignore.case = TRUE)) stop(error)
@@ -59,7 +100,7 @@ torchqtl_interaction_nominal <- function(G, Y, exposure, covariates = NULL,
       list(answer[[1L]]$to(device = device), answer[[2L]])
     })
     failure <- as.numeric(as.array(inverse[[2L]]$cpu())) != 0
-    if (any(failure)) stop("singular interaction design for variants: ", paste(ids[failure], collapse = ", "))
+    fit_status[failure & fit_status == status[["ok"]]] <- status[["numerical_failure"]]
     inv <- inverse[[1L]]
     response <- y0$t()$unsqueeze(1L)$expand(c(V, S, P))
     coefficients <- inv$matmul(Xt)$matmul(response)
@@ -71,22 +112,31 @@ torchqtl_interaction_nominal <- function(G, Y, exposure, covariates = NULL,
     # MPS cannot execute double, so the ratio there is performed on the host.
     b <- as.array(coefficients$cpu())
     errors <- as.array(se$cpu())
-    list(beta = b, se = errors)
+    y_ok <- torchqtl_residual_valid(y$var(dim = 2L), y0$var(dim = 2L), dtype)
+    list(beta = b, se = errors, fit_status = fit_status,
+         valid_phenotype = as.logical(as.array(y_ok$cpu())))
   })
   dim(result$beta) <- c(V, D, P)
   dim(result$se) <- c(V, D, P)
-  bad <- apply(!is.finite(result$beta) | !is.finite(result$se), 1L, any)
-  if (any(bad)) stop("nonfinite interaction fit for variants: ", paste(ids[bad], collapse = ", "))
+  fit_status <- matrix(result$fit_status, nrow = V, ncol = P)
+  fit_status[, !result$valid_phenotype] <- status[["no_residual_phenotype"]]
+  bad <- apply(!is.finite(result$beta) | !is.finite(result$se), c(1L, 3L), any)
+  fit_status[bad & fit_status == status[["ok"]]] <- status[["numerical_failure"]]
+  result$valid_phenotype <- NULL
   result$t_stat <- result$beta / result$se
   if (dtype == "float32") {
     result$t_stat <- as.array(torch::torch_tensor(result$t_stat, dtype = torch::torch_float32()))
   }
-  result$t_stat[is.nan(result$t_stat)] <- NA_real_
+  bad_t <- apply(is.na(result$t_stat), c(1L, 3L), any)
+  fit_status[bad_t & fit_status == status[["ok"]]] <- status[["numerical_failure"]]
+  result$fit_status <- fit_status
   result$pvalue <- 2 * stats::pt(abs(result$t_stat), df = df, lower.tail = FALSE)
   labels <- c("genotype", paste0("exposure:", names), paste0("interaction:", names))
+  invalid <- array(fit_status != status[["ok"]], dim = c(V, 1L, P))[, rep(1L, D), , drop = FALSE]
   for (name in c("beta", "se", "t_stat", "pvalue")) {
     dim(result[[name]]) <- c(V, D, P)
     dimnames(result[[name]]) <- list(rownames(G), labels, rownames(Y))
+    result[[name]][invalid] <- NA_real_
   }
   c(result, list(df = df, host_operations = unique(host_operations)))
 }
@@ -108,7 +158,7 @@ torchqtl_exposure <- function(exposure, sample_ids) {
   exposure
 }
 
-torchqtl_interaction_tile <- function(input, i, offset, limit, opt, candidates, projection, exposure, half, do_rint, paired_qr = NULL) {
+torchqtl_interaction_tile <- function(input, i, offset, limit, opt, candidates, projection, exposure, half, do_rint) {
   J <- ncol(exposure)
   tile <- torchqtl_read_tile(input, i, offset, limit, opt$block_bytes, candidates = candidates)
   if (!nrow(tile$G)) return(list(next_offset = tile$next_offset, G = tile$G, fit = NULL))
@@ -116,7 +166,6 @@ torchqtl_interaction_tile <- function(input, i, offset, limit, opt, candidates, 
   # Evaluate the upstream half-sample allele gate in the inference dtype.
   constant <- apply(G, 1L, function(g) all(g == 0) || all(g == 1) || all(g == 2))
   keep <- !constant
-  if (!is.null(paired_qr)) keep <- keep & torchqtl_paired_estimable(G, paired_qr)
   if (J == 1L && opt$maf_threshold_interaction > 0) {
     tensor <- torch::torch_tensor(G, dtype = projection$tensor_dtype, device = opt$device)
     for (group in list(which(half), which(!half))) {
@@ -128,7 +177,6 @@ torchqtl_interaction_tile <- function(input, i, offset, limit, opt, candidates, 
   if (!nrow(G)) return(list(next_offset = tile$next_offset, G = G, fit = NULL))
   y <- tile$Y
   if (do_rint) y[] <- rint(as.numeric(y))
-  if (!is.null(paired_qr) && !torchqtl_paired_estimable(y, paired_qr)) y[] <- 0
   fit <- tryCatch(torchqtl_interaction_nominal(G, y, exposure, dtype = opt$dtype,
                            device = opt$device, residualizer = projection), error = function(error) {
     stop("interaction fit for ", input$phenotype_ids[i], ": ", conditionMessage(error), call. = FALSE)
@@ -142,7 +190,7 @@ torchqtl_interaction_template <- function() {
              term = character(), exposure = character(), beta = double(), se = double(),
              t_stat = double(), pvalue = double(), df = integer(), step = integer(),
              analysis = character(), indep = integer(), conditioning_snps = character(),
-             stringsAsFactors = FALSE)
+             fit_status = integer(), stringsAsFactors = FALSE)
 }
 
 torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_window,
@@ -189,9 +237,8 @@ torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_wind
   for (i in seq_along(input$phenotype_ids)) {
     if (verbose) message("Torch interaction scan: ", input$phenotype_ids[i])
     C <- torchqtl_phenotype_design(input, i)
-    paired_qr <- torchqtl_paired_qr(input, i, C)
     model <- projection
-    if (!is.null(paired_qr)) {
+    if (ncol(C) != ncol(input$C)) {
       combined <- cbind(1, C, exposure)
       if (qr(combined)$rank != ncol(combined))
         stop("Exposures and paired design must be full rank for phenotype ", input$phenotype_ids[i])
@@ -206,7 +253,7 @@ torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_wind
     tested <- 0L
     while (length(candidates) >= min_snps && offset <= length(candidates)) {
       attempt <- torchqtl_retry_tile(function(limit) {
-        torchqtl_interaction_tile(input, i, offset, limit, opt, candidates, model, exposure, half, do_rint, paired_qr)
+        torchqtl_interaction_tile(input, i, offset, limit, opt, candidates, model, exposure, half, do_rint)
       }, tile_limit)
       tile_limit <- attempt$limit
       retries <- retries + attempt$retries
@@ -226,7 +273,8 @@ torchqtl_interaction <- function(bigpheno, bigsnp, pheno_coord, design, cis_wind
                            t_stat = as.numeric(t(fit$t_stat[, , 1L, drop = TRUE])),
                            pvalue = as.numeric(t(fit$pvalue[, , 1L, drop = TRUE])),
                            df = as.integer(model_df), step = 0L, analysis = "interaction", indep = NA_integer_,
-                           conditioning_snps = "", stringsAsFactors = FALSE)
+                           conditioning_snps = "", fit_status = rep(as.integer(fit$fit_status[, 1L]), each = 1L + 2L * J),
+                           stringsAsFactors = FALSE)
       score <- apply(abs(fit$t_stat[, seq.int(2L + J, 1L + 2L * J), 1L, drop = FALSE]), 1L, max)
       tested <- tested + sum(!is.na(score))
       winner <- which.max(score)

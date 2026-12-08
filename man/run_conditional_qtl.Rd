@@ -101,3 +101,14 @@ independent modes and independent and trace summaries for independent mode.
 Performs conditional cis-QTL analysis using stepwise conditioning and
 all-but-one conditioning on file-backed genotype and phenotype matrices.
 }
+\details{
+Torch per-variant result tables use integer \code{fit_status} codes.
+\code{0} is an estimable fit, \code{1} is a SNP with no residual variation,
+\code{2} is a phenotype with no residual variation, \code{3} is a
+rank-deficient joint interaction fit, \code{4} identifies a SNP already
+included as a conditioning covariate, and \code{5} indicates numerical
+failure. Nonzero codes have unavailable association statistics. The
+code applies to every term of a joint interaction fit. Association
+summaries report the number of estimable SNPs. Discovery summaries
+retain their separate beta-calibration status.
+}

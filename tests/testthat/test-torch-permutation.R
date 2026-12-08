@@ -143,3 +143,21 @@ test_that("small budgets bound both tile axes and invalid inputs diagnose clearl
   expect_error(torchqtl_perm_scan(input, 1L, orders = orders, block_bytes = 100), "one variant")
   expect_error(torchqtl_perm_scan(input, 1L, orders = torchqtl_orders(7, 7, 1)), "sample count")
 })
+
+test_that("a shared-design alias does not contribute to permutation maxima", {
+  require_torch_permutations()
+  set.seed(637)
+  n <- 48L
+  G <- rbind(alias = rbinom(n, 2L, 0.35), estimable = rbinom(n, 2L, 0.35))
+  C <- matrix(G[1L, ], ncol = 1L)
+  Y <- matrix(G[1L, ] + G[2L, ] + rnorm(n), nrow = 1L)
+  input <- make_torch_permutation_input(G, Y, C)
+  reference <- make_torch_permutation_input(G[2L, , drop = FALSE], Y, C)
+  orders <- torchqtl_orders(n, 32L)
+  observed <- NULL
+  actual <- torchqtl_perm_scan(input, 1L, orders = orders, emit = function(rows) observed <<- rows)
+  expected <- torchqtl_perm_scan(reference, 1L, orders = orders)
+  expect_identical(observed$fit_status, c(1L, 0L))
+  expect_equal(actual$n_tested, 1L)
+  expect_equal(actual$maxima, expected$maxima, tolerance = 1e-6)
+})

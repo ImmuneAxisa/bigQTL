@@ -96,7 +96,7 @@ test_that("public manual conditioning reproduces the upstream backward replaceme
   empty <- run(fresh_opts)
   for (stage in c("marginal", "stepwise", "allbutone")) {
     expect_s3_class(empty[[stage]], "Dataset")
-    expect_identical(as.data.frame(as.data.frame(empty[[stage]])), fastqtl_nominal_template(FALSE, TRUE))
+    expect_identical(as.data.frame(as.data.frame(empty[[stage]])), torchqtl_marginal_template())
   }
   args$min_snps <- 1L
   args$design_base[1, 1] <- 10

@@ -88,7 +88,9 @@ test_that("interaction scan identifies singular designs and handles constant out
   bad <- cbind(x$E, age = x$C[, 1])
   expect_error(interaction_scan(x, bad), "full-rank")
   G <- rbind(singular_snp = rep(1, nrow(x$E)))
-  expect_error(torchqtl_interaction_nominal(G, t(x$Y), x$E, dtype = "float64"), "singular_snp")
+  aliased <- torchqtl_interaction_nominal(G, t(x$Y), x$E, dtype = "float64")
+  expect_equal(as.integer(aliased$fit_status), 1L)
+  expect_true(all(is.na(aliased$pvalue)))
   x$Y[,] <- 1
   flat <- interaction_scan(x)
   expect_identical(flat$lead$status, "no_valid_variants")
@@ -142,3 +144,23 @@ for (backend in c("cuda", "mps")) {
       expect_equal(fit$interaction[[field]], expected$interaction[[field]], tolerance = 2e-5)
   })
 }
+
+test_that("interaction rank checks retain aliased and dependent products in Parquet", {
+  x <- interaction_fixture()
+  g <- x$G[, "v1"]
+  for (dtype in c("float32", "float64")) {
+    for (adjustment in list(x$E[, 1L], x$E[, 1L] - x$E[, 2L])) {
+      case <- x
+      # In the second design both residual product columns have variation,
+      # but their difference lies in the shared design.
+      case$C <- cbind(x$C, known_product = g * adjustment)
+      result <- interaction_scan(case, path = tempfile(), limit = 2L, dtype = dtype)
+      terms <- as.data.frame(result$interaction)
+      expect_identical(unique(terms$fit_status[terms$snp == "v1"]), 3L)
+      expect_identical(unique(terms$fit_status[terms$snp == "v2"]), 0L)
+      expect_true(all(is.na(terms$pvalue[terms$snp == "v1"])))
+      expect_identical(result$lead$snp, "v2")
+      expect_equal(result$lead$n_tested, 1)
+    }
+  }
+})

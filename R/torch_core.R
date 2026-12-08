@@ -73,6 +73,25 @@ torchqtl_residualize <- function(M, residualizer) {
   centered - centered$matmul(residualizer$Q)$matmul(residualizer$Q$t())
 }
 
+# Stable codes for per-variant Parquet tables.
+torchqtl_fit_status <- c(ok = 0L, aliased_snp = 1L, no_residual_phenotype = 2L,
+                         rank_deficient = 3L, conditioned = 4L, numerical_failure = 5L)
+
+torchqtl_sd_floor <- function(dtype) {
+  if (dtype == "float32") 32 * 2^-23 else 1e-10
+}
+
+torchqtl_residual_valid <- function(before, after, dtype) {
+  torch::torch_isfinite(before) & torch::torch_isfinite(after) &
+    (before > 0) & (after > torchqtl_sd_floor(dtype)^2 * before)
+}
+
+# Invalid rows stay out of correlation reductions, including permutation nulls.
+torchqtl_normalize_residual <- function(centered, norm_sq, valid) {
+  norm <- torch::torch_where(valid, norm_sq$sqrt(), torch::torch_ones_like(norm_sq))
+  torch::torch_where(valid, centered / norm, NaN)
+}
+
 torchqtl_nominal <- function(G, Y, covariates = NULL, dtype = "float32", device = "cpu",
                              residualizer = NULL) {
   device <- torchqtl_device(device, dtype)
@@ -105,25 +124,34 @@ torchqtl_nominal <- function(G, Y, covariates = NULL, dtype = "float32", device 
     # torch var defaults to the sample variance (S-1), as in tensorQTL.
     genotype_var <- gr$var(dim = 2L, unbiased = TRUE)
     phenotype_var <- yr$var(dim = 2L, unbiased = TRUE)
+    raw_g <- if (residualizer$n_covariates) g$var(dim = 2L) else genotype_var
+    raw_y <- if (residualizer$n_covariates) y$var(dim = 2L) else phenotype_var
+    g_ok <- torchqtl_residual_valid(raw_g, genotype_var, dtype)
+    y_ok <- torchqtl_residual_valid(raw_y, phenotype_var, dtype)
     gc <- gr - gr$mean(dim = 2L, keepdim = TRUE)
     yc <- yr - yr$mean(dim = 2L, keepdim = TRUE)
-    gn <- gc / gc$pow(2)$sum(dim = 2L, keepdim = TRUE)$sqrt()
-    yn <- yc / yc$pow(2)$sum(dim = 2L, keepdim = TRUE)$sqrt()
+    gn <- torchqtl_normalize_residual(gc, gc$pow(2)$sum(dim = 2L, keepdim = TRUE), g_ok$unsqueeze(2L))
+    yn <- torchqtl_normalize_residual(yc, yc$pow(2)$sum(dim = 2L, keepdim = TRUE), y_ok$unsqueeze(2L))
     correlation <- gn$matmul(yn$t())
     list(cor = as.array(correlation$cpu()),
          genotype_var = as.numeric(as.array(genotype_var$cpu())),
-         phenotype_var = as.numeric(as.array(phenotype_var$cpu())))
+         phenotype_var = as.numeric(as.array(phenotype_var$cpu())),
+         valid_genotype = as.logical(as.array(g_ok$cpu())),
+         valid_phenotype = as.logical(as.array(y_ok$cpu())))
   })
   # Retain singleton axes and names when constructing host-side statistics.
   dimensions <- c(nrow(G), nrow(Y))
   dimension_names <- list(rownames(G), rownames(Y))
   correlation <- matrix(result$cor, nrow = dimensions[1L], ncol = dimensions[2L],
                         dimnames = dimension_names)
-  valid_genotype <- apply(G, 1L, function(x) any(x != x[1L])) &
-    is.finite(result$genotype_var) & result$genotype_var > 0
-  valid_phenotype <- apply(Y, 1L, function(x) any(x != x[1L])) &
-    is.finite(result$phenotype_var) & result$phenotype_var > 0
+  valid_genotype <- result$valid_genotype & apply(G, 1L, function(x) any(x != x[1L]))
+  valid_phenotype <- result$valid_phenotype & apply(Y, 1L, function(x) any(x != x[1L]))
   valid <- outer(valid_genotype, valid_phenotype, "&") & is.finite(correlation)
+  status <- torchqtl_fit_status
+  fit_status <- matrix(status[["numerical_failure"]], nrow(G), nrow(Y), dimnames = dimension_names)
+  fit_status[!valid_genotype & is.finite(result$genotype_var), ] <- status[["aliased_snp"]]
+  fit_status[, !valid_phenotype & is.finite(result$phenotype_var)] <- status[["no_residual_phenotype"]]
+  fit_status[valid] <- status[["ok"]]
   # Dot products may exceed unity by float roundoff. Handle exact perfect fits
   # with infinite signed t and zero SE; constant rows have unavailable results.
   correlation[] <- pmax(-1, pmin(1, correlation))
@@ -142,6 +170,6 @@ torchqtl_nominal <- function(G, Y, covariates = NULL, dtype = "float32", device 
   }
   c(statistics, list(genotype_var = result$genotype_var,
                      phenotype_var = result$phenotype_var, df = residualizer$df,
-                     valid_genotype = valid_genotype, valid_phenotype = valid_phenotype,
+                     valid_genotype = valid_genotype, valid_phenotype = valid_phenotype, fit_status = fit_status,
                      dtype = residualizer$dtype, device = device))
 }

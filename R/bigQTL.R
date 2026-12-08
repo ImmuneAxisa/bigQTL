@@ -49,6 +49,16 @@
 #' @param permute_conditioning Run permutations during conditional fits too
 #'   (default FALSE). Requires the native engine and permutation mode.
 #'
+#' @details Torch per-variant result tables use integer \code{fit_status} codes.
+#'   \code{0} is an estimable fit, \code{1} is a SNP with no residual variation,
+#'   \code{2} is a phenotype with no residual variation, \code{3} is a
+#'   rank-deficient joint interaction fit, \code{4} identifies a SNP already
+#'   included as a conditioning covariate, and \code{5} indicates numerical
+#'   failure. Nonzero codes have unavailable association statistics. The
+#'   code applies to every term of a joint interaction fit. Association
+#'   summaries report the number of estimable SNPs. Discovery summaries
+#'   retain their separate beta-calibration status.
+#'
 #' @return Native and legacy scans return stepwise, allbutone and their output
 #'   directories. Torch scans label per-variant results as marginal (unconditioned),
 #'   stepwise (forward conditional), allbutone (backward conditional), or interaction
@@ -355,6 +365,10 @@ bigQTL <- function(bigpheno, bigsnp, pheno_coord, design_base,
 #'   without a paired column use the shared design.
 #' @param fastqtl_args Named arguments for `fastqtl_cis()` overriding inherited
 #'   settings.
+#'
+#' @details For torch result tables, see \code{run_conditional_qtl()} for the
+#'   integer \code{fit_status} codes, including aliased SNPs, phenotypes
+#'   without residual variation, and rank-deficient interaction models.
 #'
 #' @return Native and legacy scans return stepwise and its output directory
 #'   along with all-but-one placeholders. Torch returns marginal for nominal

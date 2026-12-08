@@ -44,3 +44,10 @@ torchqtl_output_finish <- function(output, parts, templates) {
   }
   c(templates, paths)
 }
+
+
+torchqtl_marginal_template <- function() {
+  result <- fastqtl_nominal_template(FALSE, TRUE)
+  result$fit_status <- integer()
+  result
+}
